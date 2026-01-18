@@ -2,7 +2,7 @@ macroScript GenerateLightmapUV category:"VoidScripts" toolTip:"Generate and Save
 (
     rollout lightmapDialog "Lightmap UV Generator"
     (
-        label lblChannel "Target Channel: 2"
+        label lblChannel "Lightmap UV Channel: 2"
         button btnApply "Generate Lightmap UV" width:200 height:30
         button btnCancel "Cancel" width:200
         
@@ -26,18 +26,47 @@ macroScript GenerateLightmapUV category:"VoidScripts" toolTip:"Generate and Save
                         (
                             try
                             (
-                                -- Add unwrap modifier on channel 2
-                                ::ns_uvtools.UnwrapModAdd chan:2 forceFaceMode:on
+                                format "=== Processing: % ===\n" obj.name
                                 
-                                -- Flatten mapping
-                                ::ns_uvtools.Unw_MapFlatten mode:0 ang:60 spac:0.01 norm:on rot:on fill:on uvSize:1000 keepPosition:off
+                                -- Step 1: Add Unwrap modifier on channel 1
+                                format "Step 1: Adding Unwrap modifier on channel 1\n"
+                                ::ns_uvtools.UnwrapModAdd chan:1 forceFaceMode:on
                                 
-                                -- Pack in tile with linear method
-                                ::ns_uvtools.Unw_Pack method:1 byobject:false spacing:0.01 fit:on rot:off fillholes:off norm:on
+                                local unwrap = obj.modifiers[#Unwrap_UVW]
+                                if unwrap != undefined then
+                                (
+                                    format "Step 2: Unwrap modifier added successfully\n"
+                                    
+                                    -- Step 3: Copy channel 1 to channel 2 efficiently
+                                    format "Step 3: Copying UV data from channel 1 to channel 2\n"
+                                    
+                                    -- Get all map vertices from channel 1
+                                    local numMapVerts = polyOp.getNumMapVerts obj 1
+                                    format "Step 4: Total map vertices in channel 1: %\n" numMapVerts
+                                    
+                                    -- Ensure channel 2 exists and copy all UVs at once
+                                    local mapVerts = #()
+                                    for v = 1 to numMapVerts do
+                                    (
+                                        append mapVerts (polyOp.getMapVert obj 1 v)
+                                    )
+                                    
+                                    format "Step 5: Setting % map vertices to channel 2\n" mapVerts.count
+                                    for v = 1 to mapVerts.count do
+                                    (
+                                        polyOp.setMapVert obj 2 v mapVerts[v]
+                                    )
+                                    
+                                    format "Step 6: UV data copied to channel 2 successfully\n"
+                                )
+                                else
+                                (
+                                    format "ERROR: Unwrap modifier not found\n"
+                                )
                             )
                             catch
                             (
-                                format "Error processing %: %\n" obj.name (getCurrentException())
+                                format "ERROR processing %: %\n" obj.name (getCurrentException())
                             )
                         )
                     )
