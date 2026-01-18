@@ -25,6 +25,11 @@ macroScript GenerateLightmapUV category:"VoidScripts" toolTip:"Generate and Save
             label lblPackInfo "Method: Recursive (0.001)" align:#center offset:[0,-5] enabled:false
         )
         
+        group "  Check / View  "
+        (
+            button btnInspect "Inspect Channel 2" width:220 height:30 tooltip:"Adds an Unwrap modifier to the selection on Channel 2 and opens the Editor."
+        )
+        
         progressBar pbProcess "Progress" width:220 height:10 color:green offset:[0,10] value:0
         
         button btnClose "Close" width:220 height:25 offset:[0,5]
@@ -84,7 +89,7 @@ macroScript GenerateLightmapUV category:"VoidScripts" toolTip:"Generate and Save
                 )
             )
             print "Generate Done."
-            pbProcess.value = 0 -- Reset
+            pbProcess.value = 0 
         )
 
         on btnPack pressed do
@@ -126,7 +131,63 @@ macroScript GenerateLightmapUV category:"VoidScripts" toolTip:"Generate and Save
                 )
             )
             print "Pack Done."
-            pbProcess.value = 0 -- Reset
+            pbProcess.value = 0 
+        )
+        
+        on btnInspect pressed do
+        (
+            if selection.count == 0 do (messagebox "Select objects!" title:"Warning"; return false)
+            if not (isStruct ::ns_uvtools) do (messagebox "Start UV Tools first!" title:"Error"; return false)
+            
+             try
+            (
+                max modify mode 
+                
+                local uvMod = Unwrap_UVW()
+                modPanel.addModToSelection uvMod ui:on
+                modPanel.setCurrentObject uvMod
+                
+                -- DIALOG SUPPRESSION LOGIC
+                -- "Are you sure you want to reset?" -> Click Yes
+                
+                local confirmReset = fn confirmReset =
+                (
+                    local hwnd = DialogMonitorOPS.GetWindowHandle()
+                    local title = UIAccessor.GetWindowText hwnd
+                    if (title == "Unwrap UVW") do
+                    (
+                        UIAccessor.PressButtonByName hwnd "Yes"
+                    )
+                    true
+                )
+                
+                DialogMonitorOPS.RegisterNotification confirmReset id:#CheckUVReset
+                DialogMonitorOPS.Enabled = true
+                
+                -- Trigger Channel Switch (This causes the popup)
+                try (
+                    ::ns_uvtools.Unw_SetMapChannel chan:2 uvreset:on
+                )
+                catch (format "UVTools SetChannel Error: %\n" (getCurrentException()))
+                
+                -- Cleanup Monitor
+                DialogMonitorOPS.Enabled = false
+                DialogMonitorOPS.UnRegisterNotification id:#CheckUVReset
+                
+                -- Open Editor
+                uvMod.edit()
+            )
+            catch 
+            (
+                -- Ensure monitor is off if error happens
+                DialogMonitorOPS.Enabled = false
+                DialogMonitorOPS.UnRegisterNotification id:#CheckUVReset
+                
+                format "Inspect Error: %\n" (getCurrentException())
+                messagebox "Error opening Inspector.\nCheck Listener for details." title:"Error"
+            )
+            
+            print "Inspect Opened."
         )
         
         on btnClose pressed do destroyDialog lightmapDialog
