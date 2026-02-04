@@ -1,6 +1,6 @@
 macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 (
-	-- Easy Asset Manager v2.0
+	-- Easy Asset Manager v3.1 (Responsive)
 	-- Features: Collection, Relinking, Dashboard, Recursive Search, Persistence, Zip, Strip Paths, Stop, Fuzzy Search, Cleanup, Archiver
 	
 	try(destroyDialog EasyAssetManagerUI)catch()
@@ -25,720 +25,731 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 		name, type, path, size = 0, res = ""
 	)
 	
-	-- Theme Colors
-	local clr_bg = (color 30 31 34)
-	local clr_header = (color 45 47 51)
-	local clr_azure = (color 0 145 255)
-	local clr_text = (color 220 220 225)
+	-- Theme Colors & Fonts
+	local dColor = dotNetClass "System.Drawing.Color"
+	local clr_bg = dColor.FromArgb 30 31 34
+	local clr_bg_sec = dColor.FromArgb 45 47 51
+	local clr_accent = dColor.FromArgb 20 40 60
+	local clr_text = dColor.FromArgb 220 220 220
+	local clr_danger = dColor.FromArgb 239 83 80
+	local clr_success = dColor.FromArgb 76 175 80
 	
-	-- Rollout Prototypes
-	local rol_dashboard, rol_missing, rol_relink, rol_tools
+	local font_main = dotNetObject "System.Drawing.Font" "Segoe UI" 9
+	local font_bold = dotNetObject "System.Drawing.Font" "Segoe UI" 9 (dotNetClass "System.Drawing.FontStyle").Bold
+	local dummyStyle = (dotNetClass "System.Windows.Forms.FlatStyle").Flat
+	
+	fn createDummy clr:undefined = (
+		local d = dotNetObject "System.Windows.Forms.Button"
+		d.Text = ""; d.Enabled = false; d.FlatStyle = dummyStyle; d.FlatAppearance.BorderSize = 0; 
+		if clr != undefined do d.BackColor = clr
+		d.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		return d
+	)
+	
+	-- Global Form Reference
+	global EasyAssetManagerWin
+	try(EasyAssetManagerWin.Close())catch()
 
-	rollout EasyAssetManagerUI "Easy Asset Manager v2.0" width:272 height:730
-	(
-		label lbl_health "SCENE HEALTH:" pos:[8,4] align:#left
-		progressBar pb_health "" color:green width:256 height:6 pos:[8,16]
-		progressBar pb_job "" color:clr_azure width:256 height:6 pos:[8,25] visible:false
+	-- Sub-components
+	local form, tabs, tab_dash, tab_assets, tab_relink, tab_tools
+	local lv_assets, pb_health_dn, lbl_stat_total_dn
+	local et_path, rdo_rel, ck_org, ck_rel_scene, lb_paths, cb_show_all, btn_show_all, et_search, cms_assets
+	local ck_tex, ck_prx, ck_ies, ck_msc, ck_rec, ck_fuz, ck_scn
+	local btn_browse, btn_open, btn_refresh, btn_run, btn_zip
+	local btn_add, btn_rem, btn_clr, btn_relink_run
+	local btn_cleanup, btn_cons, btn_unc, btn_drv, btn_strip, btn_export
+	local show_all_assets = false
+	-- =========================================================================
+	-- LOGIC FUNCTIONS
+	-- =========================================================================
+	local abortProcess = false
+	local currentStats = AssetStats()
+	local iniFile = (getDir #userScripts) + "\\EasyAssetManager_Settings.ini"
+	local imgList
+	local cachedMaps = undefined
+	local cacheTime = 0
+	local assetInfoCache = #() -- Array of DataPairs (filename: info)
+	
+	fn getLevenshteinDistance s t = (
+		local n = s.count, m = t.count
+		if n == 0 do return m; if m == 0 do return n
+		local d = #(); for i = 0 to n do d[i+1] = #(i)
+		for j = 0 to m do d[1][j+1] = j
+		for i = 1 to n do for j = 1 to m do (
+			local cost = if (s[i] == t[j]) then 0 else 1
+			d[i+1][j+1] = amin #( (d[i][j+1] + 1), (d[i+1][j] + 1), (d[i][j] + cost) )
+		)
+		return d[n+1][m+1]
+	)
+	
+	fn getAllMapInstances = (
+		if cachedMaps == undefined or (timestamp() - cacheTime) > 5000 do (
+			cachedMaps = getClassInstances BitmapTexture
+			try(join cachedMaps (getClassInstances (execute "CoronaBitmap")))catch()
+			try(join cachedMaps (getClassInstances (execute "VRayBitmap")))catch()
+			cacheTime = timestamp()
+		)
+		cachedMaps
+	)
+	
+	fn invalidateCache = (cachedMaps = undefined) 
+	
+	fn saveSettings = (
+		setINISetting iniFile "Settings" "SearchPathCount" (lb_paths.Items.Count as string)
+		for i = 0 to lb_paths.Items.Count-1 do setINISetting iniFile "SearchPaths" ("Path_" + (i+1) as string) (lb_paths.Items.Item[i] as string)
 		
-		subRollout theSubRollout "" width:264 height:690 pos:[4,36]
-		
-		-- =========================================================================
-		-- LOGIC FUNCTIONS (INSIDE ROLLOUT)
-		-- =========================================================================
-		local abortProcess = false
-		local currentStats 
-		local iniFile = (getDir #userScripts) + "\\EasyAssetManager_Settings.ini"
-		local imgList
-		local cachedMaps = undefined
-		local cacheTime = 0
-		local assetInfoCache = #() -- Array of DataPairs (filename: info)
-		
-		fn getLevenshteinDistance s t = (
-			local n = s.count, m = t.count
-			if n == 0 do return m; if m == 0 do return n
-			local d = #(); for i = 0 to n do d[i+1] = #(i)
-			for j = 0 to m do d[1][j+1] = j
-			for i = 1 to n do for j = 1 to m do (
-				local cost = if (s[i] == t[j]) then 0 else 1
-				d[i+1][j+1] = amin #( (d[i][j+1] + 1), (d[i+1][j] + 1), (d[i][j] + cost) )
+		-- Cache Persistence
+		setINISetting iniFile "Cache" "LastScene" maxFileName
+		setINISetting iniFile "Cache" "Total" (currentStats.total as string)
+		setINISetting iniFile "Cache" "Found" (currentStats.found as string)
+		setINISetting iniFile "Cache" "Missing" (currentStats.missing as string)
+	)
+	
+	fn loadSettings = (
+		local count = (getINISetting iniFile "Settings" "SearchPathCount") as integer
+		if count > 0 do (
+			lb_paths.Items.Clear()
+			for i = 1 to count do (
+				local p = getINISetting iniFile "SearchPaths" ("Path_" + i as string)
+				if p != "" do lb_paths.Items.Add p
 			)
-			return d[n+1][m+1]
 		)
 		
-		fn getAllMapInstances = (
-			if cachedMaps == undefined or (timestamp() - cacheTime) > 5000 do (
-				cachedMaps = getClassInstances BitmapTexture
-				try(join cachedMaps (getClassInstances (execute "CoronaBitmap")))catch()
-				try(join cachedMaps (getClassInstances (execute "VRayBitmap")))catch()
-				cacheTime = timestamp()
-			)
-			cachedMaps
+		-- Load Cache if scene matches
+		if (getINISetting iniFile "Cache" "LastScene") == maxFileName do (
+			local t = (getINISetting iniFile "Cache" "Total") as integer
+			local f = (getINISetting iniFile "Cache" "Found") as integer
+			local m = (getINISetting iniFile "Cache" "Missing") as integer
+			lbl_stat_total_dn.text = "Assets: " + f as string + "/" + t as string + "  |  " + (if m > 0 then "MISSING: " + m as string else "ALL OK")
+			pb_health_dn.value = (f as float / t as float) * 100
 		)
-		
-		fn invalidateCache = (cachedMaps = undefined) 
-		
-		fn saveSettings = (
-			setINISetting iniFile "Settings" "SearchPathCount" (rol_relink.lb_searchPaths.Items.Count as string)
-			for i = 0 to rol_relink.lb_searchPaths.Items.Count-1 do setINISetting iniFile "SearchPaths" ("Path_" + (i+1) as string) (rol_relink.lb_searchPaths.Items.Item[i] as string)
-			setINISetting iniFile "Settings" "SaveVersion" (rol_dashboard.ddl_version.selection as string)
-			
-			-- Cache Persistence
-			setINISetting iniFile "Cache" "LastScene" maxFileName
-			setINISetting iniFile "Cache" "Total" (currentStats.total as string)
-			setINISetting iniFile "Cache" "Found" (currentStats.found as string)
-			setINISetting iniFile "Cache" "Missing" (currentStats.missing as string)
+	)
+	
+	fn getExtType filename = (
+		local ext = toLower (getFilenameType filename)
+		case of (
+			(findItem #(".jpg", ".png", ".exr", ".tif", ".tga", ".bmp", ".ddx", ".hdr") ext > 0): #texture
+			(findItem #(".ies", ".ldt") ext > 0): #ies
+			(findItem #(".vrmesh", ".cproxy", ".cgeo", ".abc", ".vdb") ext > 0): #proxy
+			(findItem #(".vrscan", ".mat") ext > 0): #material
+			default: #misc
 		)
+	)
+	
+	fn getCategoryFolder filename = (
+		local type = getExtType filename
+		case type of ( #texture: "Textures"; #ies: "IES"; #proxy: "Proxies"; #material: "Materials"; default: "Misc" )
+	)
+	
+	fn getTextureInfo filename = (
+		-- Check cache first
+		for c in assetInfoCache where c.v1 == filename do return c.v2
 		
-		fn loadSettings = (
-			local count = (getINISetting iniFile "Settings" "SearchPathCount") as integer
-			if count > 0 do (
-				rol_relink.lb_searchPaths.Items.Clear()
-				for i = 1 to count do (
-					local p = getINISetting iniFile "SearchPaths" ("Path_" + i as string)
-					if p != "" do rol_relink.lb_searchPaths.Items.Add p
+		local info = #("0 KB", "")
+		try (
+			if doesFileExist filename do (
+				local fSize = getFileSize filename
+				info[1] = if fSize > 1048576 then ((fSize/1048576.0) as string + " MB") else ((fSize/1024.0) as string + " KB")
+				
+				local ext = toLower (getFilenameType filename)
+				if (findItem #(".jpg", ".png", ".tif", ".tga", ".bmp", ".exr", ".hdr") ext > 0) do (
+					local bInfo = getBitmapInfo filename
+					if bInfo != undefined do info[2] = (bInfo[3] as string + "x" + bInfo[4] as string)
 				)
+				append assetInfoCache (DataPair filename info)
 			)
-			local ver = (getINISetting iniFile "Settings" "SaveVersion") as integer
-			if ver > 0 do rol_dashboard.ddl_version.selection = ver
+		) catch()
+		info
+	)
+	
+	fn refreshAssetStats = (
+		currentStats = AssetStats()
+		local prevSilent = ATSOps.Silent
+		ATSOps.Silent = true; ATSOps.Refresh()
+		local fileList = #()
+		ATSOps.GetFiles &fileList
+		ATSOps.Silent = prevSilent
+		
+		lv_assets.BeginUpdate()
+		lv_assets.Items.Clear()
+		
+		local filterText = ""
+		try(filterText = toLower et_search.Text)catch()
+		
+		for f in fileList do (
+			if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
+			currentStats.total += 1
+			local exists = doesFileExist f
+			local type = getExtType f
+			local fName = filenameFromPath f
 			
-			-- Load Cache if scene matches
-			if (getINISetting iniFile "Cache" "LastScene") == maxFileName do (
-				local t = (getINISetting iniFile "Cache" "Total") as integer
-				local f = (getINISetting iniFile "Cache" "Found") as integer
-				local m = (getINISetting iniFile "Cache" "Missing") as integer
-				rol_dashboard.lbl_stat_total.text = "Assets: " + f as string + "/" + t as string + "  |  " + (if m > 0 then "MISSING: " + m as string else "ALL OK")
-				EasyAssetManagerUI.pb_health.value = (f as float / t as float) * 100
+			-- Filter Logic
+			local show = case type of (
+				#texture: ck_tex.Checked
+				#proxy: ck_prx.Checked
+				#ies: ck_ies.Checked
+				default: ck_msc.Checked
 			)
-		)
-		
-		fn getExtType filename = (
-			local ext = toLower (getFilenameType filename)
-			case of (
-				(findItem #(".jpg", ".png", ".exr", ".tif", ".tga", ".bmp", ".ddx", ".hdr") ext > 0): #texture
-				(findItem #(".ies", ".ldt") ext > 0): #ies
-				(findItem #(".vrmesh", ".cproxy", ".cgeo", ".abc", ".vdb") ext > 0): #proxy
-				(findItem #(".vrscan", ".mat") ext > 0): #material
-				default: #misc
-			)
-		)
-		
-		fn getCategoryFolder filename = (
-			local type = getExtType filename
-			case type of ( #texture: "Textures"; #ies: "IES"; #proxy: "Proxies"; #material: "Materials"; default: "Misc" )
-		)
-		
-		fn updatePreview = (
-			if rol_dashboard.rdo_location.state == 1 then rol_dashboard.lbl_preview.text = (if maxFilePath != "" then maxFilePath else "<Unsaved>") + "Assets\\"
-			else rol_dashboard.lbl_preview.text = rol_dashboard.et_customPath.text
-			if rol_dashboard.cb_organize.checked do rol_dashboard.lbl_preview.text += "<Category>\\"
-		)
-		
-		fn getTextureInfo filename = (
-			-- Check cache first
-			for c in assetInfoCache where c.v1 == filename do return c.v2
 			
-			local info = #("0 KB", "")
-			try (
-				if doesFileExist filename do (
-					local fSize = getFileSize filename
-					info[1] = if fSize > 1048576 then ((fSize/1048576.0) as string + " MB") else ((fSize/1024.0) as string + " KB")
+			if filterText != "" and (findString (toLower fName) filterText) == undefined do show = false
+			
+			if exists then currentStats.found += 1 else currentStats.missing += 1
+			
+			if show and (show_all_assets or not exists) do (
+				local item = lv_assets.Items.Add fName
+				item.SubItems.Add (type as string)
+				item.SubItems.Add (if exists then "OK" else "MISSING")
+				item.Tag = f
+			)
+		)
+		
+		lv_assets.EndUpdate()
+		
+		local missStr = if currentStats.missing > 0 then ("MISSING: " + currentStats.missing as string) else "ALL OK"
+		lbl_stat_total_dn.text = "Assets: " + (currentStats.found as string) + "/" + (currentStats.total as string) + "  |  " + missStr
+		
+		if currentStats.total > 0 then (
+			local percent = (currentStats.found as float / currentStats.total as float) * 100
+			pb_health_dn.value = percent
+		) else pb_health_dn.value = 0
+	)
+	
+	fn processAssets basePath useRelative doOrganize doRelink doCollect doArchive doMove:false = (
+		if useRelative and maxFilePath == "" do (messageBox "Save scene first!"; return false)
+		if not useRelative and not (doesDirectoryExist basePath) do (messageBox "Invalid path"; return false)
+		abortProcess = false; pb_health_dn.Value = 0
+		
+		local rootTarget = if useRelative then (pathConfig.appendPath maxFilePath "Assets") else basePath
+		if doArchive do rootTarget = (sysInfo.tempDir + "EasyAssetManager_Temp_" + (random 10000 99999) as string) 
+		makeDir rootTarget all:true; ATSOps.Silent = true; ATSOps.Refresh()
+		local fileList = #(); ATSOps.GetFiles &fileList
+		
+		local totalFiles = fileList.count
+		local currentFile = 0
+		
+		for f in fileList do (
+			currentFile += 1
+			pb_health_dn.Value = (currentFile as float / totalFiles as float) * 100
+			
+			if abortProcess do exit; windows.processPostedMessages()
+			local fileName = filenameFromPath f; if fileName == undefined or fileName == "" or (matchPattern fileName pattern:"*.max") do continue
+			local targetDir = rootTarget; if doOrganize do targetDir = pathConfig.appendPath targetDir (getCategoryFolder fileName)
+			makeDir targetDir all:true; local newFullPath = pathConfig.appendPath targetDir fileName
+			
+			if doCollect and (doesFileExist f) then (
+				local proceed = true
+				if doesFileExist newFullPath do (
+					if (getFileSize f) == (getFileSize newFullPath) do proceed = false
+				)
+				if proceed do try( copyFile f newFullPath ) catch()
+			)
+			if doRelink and not doArchive do (ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newFullPath)
+		)
+		ATSOps.Silent = false
+		if not abortProcess and doArchive do (
+			local zipPath = if useRelative then (pathConfig.appendPath maxFilePath "Archive.zip") else (pathConfig.appendPath basePath "Archive.zip")
+			if doesFileExist zipPath do deleteFile zipPath
+			try ( (dotNetClass "System.IO.Compression.ZipFile").CreateFromDirectory rootTarget zipPath; messageBox ("Archive created:\n" + zipPath) ) 
+			catch ( messageBox ("Error creating Zip:\n" + getCurrentException()) ); try ( (dotNetClass "System.IO.Directory").Delete rootTarget true ) catch()
+		)
+		refreshAssetStats()
+		if not abortProcess do pushPrompt "Process Complete"
+	)
+	
+	fn searchAndRelink recursive fuzzy searchScene = (
+		if lb_paths.Items.Count == 0 and not searchScene do (messageBox "Please add search paths first."; return false)
+		local missingFiles = #()
+		ATSOps.Refresh(); local fileList = #(); ATSOps.GetFiles &fileList
+		for f in fileList do if not (doesFileExist f) and (filenameFromPath f) != "" do append missingFiles f
+		
+		if missingFiles.count == 0 do (messageBox "No missing assets found."; return true)
+		
+		local relinkCount = 0
+		ATSOps.Silent = true
+		
+		pb_health_dn.Value = 0
+		local current = 0
+		
+		local searchPaths = for i = 0 to lb_paths.Items.Count-1 collect lb_paths.Items.Item[i]
+		if searchScene and maxFilePath != "" do appendIfUnique searchPaths maxFilePath
+		
+		for f in missingFiles do (
+			current += 1
+			pb_health_dn.Value = (current as float / missingFiles.count as float) * 100
+			windows.processPostedMessages()
+			
+			local fName = filenameFromPath f
+			local found = false
+			local newPath = ""
+			
+			-- Search in paths
+			for p in searchPaths do (
+				local isRecursive = recursive or (searchScene and p == maxFilePath)
+				local searchPattern = if isRecursive then (p + "\\**\\" + fName) else (pathConfig.appendPath p fName)
+				local hits = #()
+				
+				if isRecursive then (
+					local tempFile = sysInfo.tempDir + "EAM_Search_" + (random 1000 9999) as string + ".txt"
+					local cmd = "cmd /c cd /d \"" + p + "\" && dir \"" + fName + "\" /s /b > \"" + tempFile + "\""
+					HiddenDOSCommand cmd startpath:p
 					
-					local ext = toLower (getFilenameType filename)
-					if (findItem #(".jpg", ".png", ".tif", ".tga", ".bmp", ".exr", ".hdr") ext > 0) do (
-						local bInfo = getBitmapInfo filename
-						if bInfo != undefined do info[2] = (bInfo[3] as string + "x" + bInfo[4] as string)
-					)
-					append assetInfoCache (DataPair filename info)
-				)
-			) catch()
-			info
-		)
-		
-		fn updateHealthBar stats = (
-			if stats.total > 0 then (
-				local percent = (stats.found as float / stats.total as float) * 100
-				EasyAssetManagerUI.pb_health.value = percent
-				local clr = if percent > 90 then green else if percent > 60 then orange else red
-				EasyAssetManagerUI.pb_health.color = clr
-			) else EasyAssetManagerUI.pb_health.value = 0
-		)
-
-		fn refreshAssetStats = (
-			currentStats = AssetStats()
-			local prevSilent = ATSOps.Silent
-			ATSOps.Silent = true; ATSOps.Refresh()
-			local fileList = #()
-			ATSOps.GetFiles &fileList
-			ATSOps.Silent = prevSilent
-			
-			if rol_missing.lv_missing == undefined do return false
-			
-			local lv = rol_missing.lv_missing
-			lv.Clear(); lv.View = (dotNetClass "System.Windows.Forms.View").Details
-			lv.MultiSelect = true; lv.FullRowSelect = true
-			lv.Columns.Add "File" 120; lv.Columns.Add "Type" 50; lv.Columns.Add "Path" 120
-			lv.SmallImageList = imgList
-			
-			for f in fileList do (
-				if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
-				currentStats.total += 1
-				local exists = doesFileExist f
-				local type = getExtType f
-				
-				-- Filter logic
-				local show = case type of (
-					#texture: rol_missing.ckb_filter_tex.checked
-					#proxy: rol_missing.ckb_filter_proxy.checked
-					#ies: rol_missing.ckb_filter_ies.checked
-					default: rol_missing.ckb_filter_misc.checked
-				)
-				
-				local tInfo = if exists then getTextureInfo f else #("MISSING", "")
-				
-				if not exists then (
-					if show do (
-						currentStats.missing += 1
-						case type of ( #texture: currentStats.tex_miss += 1; #proxy: currentStats.proxy_miss += 1; #ies: currentStats.ies_miss += 1; #misc: currentStats.misc_miss += 1 )
-						local item = lv.Items.Add (filenameFromPath f)
-						item.SubItems.Add (type as string); item.SubItems.Add "N/A"; item.SubItems.Add "N/A"; item.SubItems.Add (getFilenamePath f); item.ImageIndex = 0 
+					if doesFileExist tempFile do (
+						local f = openFile tempFile
+						while not eof f do (
+							local l = readLine f
+							if l != "" and doesFileExist l do append hits l
+						)
+						close f
+						deleteFile tempFile
 					)
 				) else (
-					currentStats.found += 1
+					if doesFileExist searchPattern do append hits searchPattern
 				)
-				case type of ( #texture: currentStats.tex_tot += 1; #proxy: currentStats.proxy_tot += 1; #ies: currentStats.ies_tot += 1; #misc: currentStats.misc_tot += 1 )
-			)
-			local missStr = if currentStats.missing > 0 then ("MISSING: " + currentStats.missing as string) else "ALL OK"
-			rol_dashboard.lbl_stat_total.text = "Assets: " + (currentStats.found as string) + "/" + (currentStats.total as string) + "  |  " + missStr
-			updateHealthBar currentStats
-		)
-		
-		fn stripAllPaths = (
-			ATSOps.Silent = true; ATSOps.Refresh()
-			local files = #(); ATSOps.GetFiles &files; ATSOps.ClearSelection()
-			local count = 0
-			for f in files do (
-				if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
-				ATSOps.SelectFiles #(f); ATSOps.RetargetSelection (filenameFromPath f); count += 1
-			)
-			ATSOps.Silent = false; invalidateCache(); refreshAssetStats()
-			pushPrompt ("Stripped paths from " + count as string + " assets.")
-		)
-		
-		fn exportAssetReport = (
-			local savePath = getSaveFileName caption:"Export Asset Report" types:"Text File (*.txt)|*.txt|CSV File (*.csv)|*.csv"
-			if savePath == undefined do return false
-			ATSOps.Refresh(); local fileList = #(); ATSOps.GetFiles &fileList
-			local isCsv = (getFilenameType savePath) == ".csv"; local sep = if isCsv then "," else "\t"
-			local f = createFile savePath
-			if f == undefined do (messageBox "Failed to create report file."; return false)
-			local headerLine = "Filename" + sep + "Type" + sep + "Status" + sep + "Path\n"
-			format "%" headerLine to:f
-			for asset in fileList do (
-				if asset == undefined or asset == "" or (matchPattern (filenameFromPath asset) pattern:"*.max") do continue
-				local fname = filenameFromPath asset; local ftype = getExtType asset; local status = if doesFileExist asset then "OK" else "MISSING"; local fpath = getFilenamePath asset
-				local line = fname + sep + (ftype as string) + sep + status + sep + fpath + "\n"; format "%" line to:f
-			)
-			close f; pushPrompt ("Report exported: " + savePath)
-		)
-		
-		fn cleanupUnusedAssets = (
-			local unusedMaps = #(); local allMaps = getAllMapInstances()
-			for m in allMaps do (
-				local myRefs = refs.dependents m; local hasNode = false
-				for r in myRefs do if isValidNode r do hasNode = true
-				if not hasNode do appendIfUnique unusedMaps m
-			)
-			if unusedMaps.count > 0 then (
-				if queryBox ("Found " + unusedMaps.count as string + " unused maps. Delete them from scene memory?") then (
-					local count = 0
-					for m in unusedMaps do (
-						try (
-							-- Find all materials/maps referencing this map and clear them
-							local myDeps = refs.dependents m
-							for d in myDeps do (
-								local props = getPropNames d
-								for p in props do (
-									try ( if getProperty d p == m do setProperty d p undefined ) catch()
-								)
-							)
-							-- We can't explicitly "delete" a map from memory in Maxscript,
-							-- but clearing all references and running GC will effectively remove it.
-							m = undefined
-							count += 1
-						) catch()
-					)
-					freeSceneBitmaps()
-					gc()
-					pushPrompt ("Cleaned " + count as string + " unused maps.")
-					refreshAssetStats()
-				)
-			) else pushPrompt "No unused maps found."
-		)
-
-		fn selectDependentObjects fName = (
-			local selNodes = #(); local allMaps = getAllMapInstances(); local targetName = toLower fName
-			for m in allMaps do (
-				local fProp = undefined
-				if hasProperty m "filename" then fProp = m.filename
-				else if hasProperty m "bitmap" and m.bitmap != undefined then fProp = m.bitmap.filename 
-				if fProp != undefined and (toLower (filenameFromPath fProp)) == targetName do (
-					local myRefs = refs.dependents m
-					for r in myRefs do if isValidNode r and not (isKindOf r TargetObject) do appendIfUnique selNodes r
-				)
-			)
-			if selNodes.count > 0 then (select selNodes; pushPrompt ("Selected " + selNodes.count as string + " objects."); max views redraw)
-			else pushPrompt "No objects found using this asset."
-		)
-
-		fn findFileRecursive root pattern = (
-			try (
-				local cleanRoot = (trimRight root "\\/"); local dirIO = dotNetClass "System.IO.Directory"
-				local searchOpt = (dotNetClass "System.IO.SearchOption").AllDirectories; local res = dirIO.GetFiles cleanRoot pattern searchOpt
-				if res.count > 0 then res[1] else undefined
-			) catch ( undefined )
-		)
-		
-		fn findFileFuzzy root fName ignoreExt:false fuzzy:false = (
-			try (
-				local dirIO = dotNetClass "System.IO.Directory"; local allFiles = dirIO.GetFiles root "*" (dotNetClass "System.IO.SearchOption").AllDirectories
-				local targetName = toLower fName; if ignoreExt do targetName = getFilenameFile targetName
-				local bestMatch = undefined; local bestScore = 9999
-				for f in allFiles do (
-					local fBase = toLower (filenameFromPath f); if ignoreExt do fBase = getFilenameFile fBase
-					if fBase == targetName then return f 
-					if fuzzy do ( local dist = getLevenshteinDistance fBase targetName; if dist < 4 and dist < bestScore do (bestScore = dist; bestMatch = f) )
-				)
-				return bestMatch
-			) catch(undefined)
-		)
-
-		fn searchAndRelink = (
-			abortProcess = false; rol_dashboard.btn_stop.visible = true
-			local lv = rol_missing.lv_missing; local missingFiles = #() 
-			for i = 0 to lv.Items.Count-1 do append missingFiles (lv.Items.Item[i].Text)
-			if missingFiles.count == 0 do (messageBox "No missing files to relink."; rol_dashboard.btn_stop.visible = false; return false)
-			
-			local searchDirs = #()
-			for i = 0 to rol_relink.lb_searchPaths.Items.Count-1 do append searchDirs (rol_relink.lb_searchPaths.Items.Item[i] as string)
-			if rol_relink.chk_scene.checked and maxFilePath != "" do appendIfUnique searchDirs maxFilePath
-			
-			EasyAssetManagerUI.pb_job.visible = true; EasyAssetManagerUI.pb_job.value = 0
-			local resolvedCount = 0; ATSOps.Silent = true
-			
-			local totalFiles = missingFiles.count
-			local currentIdx = 0
-			
-			for fName in missingFiles do (
-				currentIdx += 1; EasyAssetManagerUI.pb_job.value = (currentIdx as float / totalFiles as float) * 100
 				
-				if abortProcess do exit; windows.processPostedMessages()
-				local foundPath = undefined
-				for d in searchDirs while foundPath == undefined do (
-					if abortProcess do exit; local root = (trimRight d "\\/")
-					if not rol_relink.chk_ignoreExt.checked and not rol_relink.chk_fuzzy.checked then (
-						local p = root + "\\" + fName; if doesFileExist p then foundPath = p
-						else if rol_relink.chk_rec.checked or (maxFilePath != "" and d == maxFilePath) then foundPath = findFileRecursive root fName
-					) else foundPath = findFileFuzzy root fName ignoreExt:rol_relink.chk_ignoreExt.checked fuzzy:rol_relink.chk_fuzzy.checked
-				)
-				if foundPath != undefined do (
-					ATSOps.Refresh(); local allFiles = #(); ATSOps.GetFiles &allFiles
-					for old in allFiles do ( if (filenameFromPath old) == fName do (ATSOps.ClearSelection(); ATSOps.SelectFiles #(old); ATSOps.RetargetSelection foundPath; resolvedCount += 1) )
-				)
-			)
-			ATSOps.Silent = false; refreshAssetStats(); rol_dashboard.btn_stop.visible = false; EasyAssetManagerUI.pb_job.visible = false
-			if abortProcess then messageBox "Process Stopped by User." else pushPrompt ("Relinked " + (resolvedCount as string) + " assets.") 
-		)
-
-		fn getUNCFromPath drivePath = (
-			try (
-				if (substring drivePath 2 2) != ":\\" do return drivePath
-				local driveLetter = toUpper (substring drivePath 1 2)
-				local searcher = dotNetObject "System.Management.ManagementObjectSearcher" ("Select * From Win32_LogicalDisk Where DeviceID = '" + driveLetter + "'")
-				local results = searcher.Get()
-				local it = results.GetEnumerator()
-				local networkPath = undefined
-				while it.MoveNext() do ( networkPath = it.Current.Item["ProviderName"] )
-				if networkPath != undefined then (
-					local remainder = substring drivePath 3 -1
-					return (pathConfig.appendPath networkPath remainder)
-				)
-			) catch()
-			drivePath
-		)
-
-		fn getDriveFromUNC uncPath = (
-			try (
-				if (substring uncPath 1 2) != "\\\\" do return uncPath
-				local dIO = dotNetClass "System.IO.DriveInfo"
-				local drives = dIO.GetDrives()
-				for d in drives where d.DriveType == d.DriveType.Network do (
-					local provider = d.Name -- Network drives often don't expose provider easily via DriveInfo
-					-- Better way: check all mapped drives via WMI
-				)
-				-- Simplified approach: just check if the UNC starts with a known provider
-				local searcher = dotNetObject "System.Management.ManagementObjectSearcher" "Select * From Win32_LogicalDisk Where DriveType = 4"
-				local results = searcher.Get()
-				local it = results.GetEnumerator()
-				while it.MoveNext() do (
-					local provider = it.Current.Item["ProviderName"]
-					if provider != undefined and (matchPattern uncPath pattern:(provider + "*")) do (
-						local drive = it.Current.Item["DeviceID"]
-						local remainder = substring uncPath (provider.count + 1) -1
-						return (drive + remainder)
-					)
-				)
-			) catch()
-			uncPath
-		)
-
-		fn togglePathsToUNC = (
-			ATSOps.Silent = true; ATSOps.Refresh()
-			local files = #(); ATSOps.GetFiles &files; local count = 0
-			for f in files do (
-				if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
-				local unc = getUNCFromPath f
-				if unc != f do ( ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection unc; count += 1 )
-			)
-			ATSOps.Silent = false; invalidateCache(); refreshAssetStats()
-			pushPrompt ("Converted " + count as string + " paths to UNC.")
-		)
-
-		fn togglePathsToDrive = (
-			ATSOps.Silent = true; ATSOps.Refresh()
-			local files = #(); ATSOps.GetFiles &files; local count = 0
-			for f in files do (
-				if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
-				local drv = getDriveFromUNC f
-				if drv != f do ( ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection drv; count += 1 )
-			)
-			ATSOps.Silent = false; invalidateCache(); refreshAssetStats()
-			pushPrompt ("Converted " + count as string + " paths to Drive Letters.")
-		)
-
-		fn consolidateDuplicates = (
-			ATSOps.Silent = true; ATSOps.Refresh()
-			local files = #(); ATSOps.GetFiles &files
-			local nameMap = DataPair #() #() -- Keys: filenames (lowercase), Values: arrays of full paths
-			for f in files do (
-				if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
-				local fname = toLower (filenameFromPath f)
-				local idx = findItem nameMap.v1 fname
-				if idx == 0 then ( append nameMap.v1 fname; append nameMap.v2 #(f) )
-				else ( appendIfUnique nameMap.v2[idx] f )
-			)
-			
-			local consolidatedCount = 0
-			for i = 1 to nameMap.v1.count do (
-				local paths = nameMap.v2[i]
-				if paths.count > 1 then (
-					-- Pick the best path (first existing one)
-					local bestPath = undefined
-					for p in paths while bestPath == undefined do ( if doesFileExist p do bestPath = p )
-					if bestPath == undefined do bestPath = paths[1] -- Fallback to first one
-					
-					for p in paths where p != bestPath do (
-						ATSOps.ClearSelection(); ATSOps.SelectFiles #(p); ATSOps.RetargetSelection bestPath
-						consolidatedCount += 1
-					)
-				)
-			)
-			ATSOps.Silent = false; invalidateCache(); refreshAssetStats()
-			pushPrompt ("Consolidated " + consolidatedCount as string + " duplicate references.")
-		)
-
-		fn processAssets basePath useRelative doOrganize doRelink doCollect doArchive archiveVer doMove:false = (
-			if useRelative and maxFilePath == "" do (messageBox "Save scene first!"; return false)
-			if not useRelative and not (doesDirectoryExist basePath) do (messageBox "Invalid path"; return false)
-			abortProcess = false; rol_dashboard.btn_stop.visible = true; rol_dashboard.btn_run.enabled = false; rol_dashboard.btn_archive.enabled = false
-			EasyAssetManagerUI.pb_job.visible = true; EasyAssetManagerUI.pb_job.value = 0
-			
-			local rootTarget = if useRelative then (pathConfig.appendPath maxFilePath "Assets") else basePath
-			if doArchive do rootTarget = (sysInfo.tempDir + "EasyAssetManager_Temp_" + (random 10000 99999) as string) 
-			makeDir rootTarget all:true; ATSOps.Silent = true; ATSOps.Refresh()
-			local fileList = #(); ATSOps.GetFiles &fileList
-			
-			local totalFiles = fileList.count
-			local currentFile = 0
-			
-			for f in fileList do (
-				currentFile += 1
-				EasyAssetManagerUI.pb_job.value = (currentFile as float / totalFiles as float) * 100
-				
-				if abortProcess do exit; windows.processPostedMessages()
-				local fileName = filenameFromPath f; if fileName == undefined or fileName == "" or (matchPattern fileName pattern:"*.max") do continue
-				local targetDir = rootTarget; if doOrganize do targetDir = pathConfig.appendPath targetDir (getCategoryFolder fileName)
-				makeDir targetDir all:true; local newFullPath = pathConfig.appendPath targetDir fileName
-				
-				if doCollect and (doesFileExist f) then (
-					local proceed = true
-					-- Incremental logic
-					if doesFileExist newFullPath do (
-						local oldSize = getFileSize f
-						local newSize = getFileSize newFullPath
-						if oldSize == newSize do proceed = false -- Skip if same size
-					)
-					
-					if proceed do (
-						try (
-							if doMove then (
-								copyFile f newFullPath
-								if doesFileExist newFullPath do deleteFile f
-							) else copyFile f newFullPath
-						) catch()
-					)
-				)
-				if doRelink and not doArchive do (ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newFullPath)
-			)
-			ATSOps.Silent = false; EasyAssetManagerUI.pb_job.visible = false
-			if not abortProcess and rol_dashboard.cb_saveScene.checked do (
-				local maxName = if maxFileName != "" then maxFileName else "Untitled.max"; local savePath = rootTarget + "\\" + maxName
-				if archiveVer == "Current" or archiveVer == undefined then saveMaxFile savePath useNewFile:false quiet:true
-				else (
-					local vObj = 2024; if archiveVer == "2024" do vObj = 2024; if archiveVer == "2023" do vObj = 2023; if archiveVer == "2022" do vObj = 2022; if archiveVer == "2021" do vObj = 2021
-					saveMaxFile savePath saveAsVersion:vObj useNewFile:false quiet:true
-				)
-			)
-			if not abortProcess and doArchive do (
-				local zipPath = if useRelative then (pathConfig.appendPath maxFilePath "Archive.zip") else (pathConfig.appendPath basePath "Archive.zip")
-				if doesFileExist zipPath do deleteFile zipPath
-				try ( (dotNetClass "System.IO.Compression.ZipFile").CreateFromDirectory rootTarget zipPath; messageBox ("Archive created:\n" + zipPath) ) 
-				catch ( messageBox ("Error creating Zip:\n" + getCurrentException()) ); try ( (dotNetClass "System.IO.Directory").Delete rootTarget true ) catch()
-			)
-			invalidateCache(); refreshAssetStats(); rol_dashboard.btn_stop.visible = false; rol_dashboard.btn_run.enabled = true; rol_dashboard.btn_archive.enabled = true
-			if abortProcess then messageBox "Process Stopped." else if not doArchive do pushPrompt "Process Complete"
-		)
-
-		fn resizeTexture filename targetRes:2048 = (
-			try (
-				if not doesFileExist filename do return false
-				local img = (dotNetClass "System.Drawing.Image").FromFile filename
-				local w = img.Width; local h = img.Height
-				if w <= targetRes and h <= targetRes then ( img.Dispose(); return true )
-				
-				local scale = amin #((targetRes as float / w), (targetRes as float / h))
-				local nw = (w * scale) as integer; local nh = (h * scale) as integer
-				
-				-- Get format BEFORE disposing original image
-				local fmt = img.RawFormat
-				
-				local newImg = dotNetObject "System.Drawing.Bitmap" nw nh
-				local g = (dotNetClass "System.Drawing.Graphics").FromImage newImg
-				g.InterpolationMode = (dotNetClass "System.Drawing.Drawing2D.InterpolationMode").HighQualityBicubic
-				g.DrawImage img 0 0 nw nh
-				
-				-- Now safe to dispose original image and graphics
-				img.Dispose()
-				g.Dispose()
-				
-				-- Save resized image to temp location
-				local tempPath = pathConfig.appendPath (sysInfo.tempDir) (filenameFromPath filename)
-				newImg.Save tempPath fmt
-				newImg.Dispose()
-				
-				-- Replace original
-				deleteFile filename
-				copyFile tempPath filename
-				deleteFile tempPath
-				return true
-			) catch ( return false )
-		)
-
-		fn lv_missing_MouseUp arg = (
-			local lv = rol_missing.lv_missing
-			if arg.Button == arg.Button.Right do (
-				if lv.SelectedItems.Count > 0 do (
-					local ctxMenu = dotNetObject "System.Windows.Forms.ContextMenuStrip"; local selectedFiles = #()
-					for i = 0 to lv.SelectedItems.Count-1 do append selectedFiles (lv.SelectedItems.Item[i].Text)
-					local item1 = ctxMenu.Items.Add "Copy Filename(s)"; item1.Tag = selectedFiles
-					local item2 = ctxMenu.Items.Add "Google Search"; item2.Tag = selectedFiles[1]
-					local item3 = ctxMenu.Items.Add "Select Dependent Objects"; item3.Tag = selectedFiles
-					ctxMenu.Items.Add (dotNetObject "System.Windows.Forms.ToolStripSeparator")
-					local item4 = ctxMenu.Items.Add "RESIZE TO 2K (Optimized)"; item4.Tag = selectedFiles
-					
-					dotNet.addEventHandler item1 "Click" (fn onCopy s e = (local txt = ""; for f in s.Tag do txt += f + "\n"; setClipBoardText txt))
-					dotNet.addEventHandler item2 "Click" (fn onGoogle s e = (shellLaunch ("http://google.com/search?q=" + s.Tag) ""))
-					dotNet.addEventHandler item3 "Click" (fn onSelect s e = (
-						local allNodes = #(); local allMaps = EasyAssetManagerUI.getAllMapInstances()
-						for fname in s.Tag do (
-							local targetName = toLower fname
-							for m in allMaps do (
-								local fProp = undefined; if hasProperty m "filename" then fProp = m.filename else if hasProperty m "bitmap" and m.bitmap != undefined then fProp = m.bitmap.filename
-								if fProp != undefined and (toLower (filenameFromPath fProp)) == targetName do (
-									local myRefs = refs.dependents m; for r in myRefs do if isValidNode r and not (isKindOf r TargetObject) do appendIfUnique allNodes r
-								)
-							)
+				if hits.count > 0 then (
+					found = true; newPath = hits[1] -- Take first match
+					exit
+				) else if fuzzy do (
+					-- Fuzzy Search Fallback
+					local allFiles = getFiles (p + "\\*.*")
+					for candidate in allFiles do (
+						local cName = filenameFromPath candidate
+						if (getLevenshteinDistance fName cName) <= 3 do ( -- Threshold 3
+							found = true; newPath = candidate; exit
 						)
-						if allNodes.count > 0 then (select allNodes; pushPrompt ("Selected " + allNodes.count as string + " objects."); max views redraw)
-						else pushPrompt "No objects found using selected assets."
-					))
-					dotNet.addEventHandler item4 "Click" (fn onResize s e = (
-						if queryBox "Resize selected textures to max 2048px? This overwrites original files!" then (
-							local count = 0
-							local allMaps = EasyAssetManagerUI.getAllMapInstances()
-							for fName in s.Tag do (
-								local targetName = toLower fName; local foundPath = undefined
-								for m in allMaps while foundPath == undefined do (
-									local fProp = undefined; if hasProperty m "filename" then fProp = m.filename else if hasProperty m "bitmap" and m.bitmap != undefined then fProp = m.bitmap.filename
-									if fProp != undefined and (toLower (filenameFromPath fProp)) == targetName do foundPath = fProp
-								)
-								if foundPath != undefined and doesFileExist foundPath do ( if EasyAssetManagerUI.resizeTexture foundPath targetRes:2048 do count += 1 )
-							)
-							pushPrompt ("Resized " + count as string + " textures.")
-							EasyAssetManagerUI.refreshAssetStats()
-						)
-					))
-					ctxMenu.Show lv (dotNetObject "System.Drawing.Point" arg.x arg.y)
+					)
+					if found do exit
 				)
 			)
+			
+			if found do (
+				ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newPath
+				relinkCount += 1
+			)
 		)
-
-		fn lv_missing_DoubleClick arg = (
-			local lv = rol_missing.lv_missing
-			if lv.SelectedItems.Count > 0 do ( for i = 0 to lv.SelectedItems.Count-1 do EasyAssetManagerUI.selectDependentObjects (lv.SelectedItems.Item[i].Text) )
-		)
-
-	on EasyAssetManagerUI open do (
-		currentStats = AssetStats(); imgList = dotNetObject "System.Windows.Forms.ImageList"; imgList.ImageSize = dotNetObject "System.Drawing.Size" 16 16
-		
-		AddSubRollout theSubRollout rol_dashboard
-		AddSubRollout theSubRollout rol_missing
-		AddSubRollout theSubRollout rol_relink
-		AddSubRollout theSubRollout rol_tools
-		
-		rol_dashboard.open = true; rol_missing.open = true; rol_relink.open = false; rol_tools.open = false
-		
-		loadSettings()
-		updatePreview()
+		ATSOps.Silent = false
 		refreshAssetStats()
+		messageBox ("Relinking Complete.\nAssets Relinked: " + relinkCount as string)
 	)
-		
-		on EasyAssetManagerUI resized size do ( 
-			theSubRollout.width = size.x - 8
-			theSubRollout.height = size.y - 40 
+	
+	fn cleanupUnusedAssets = (
+		if not (queryBox "Clean all missing asset references?") do return false
+		local fileList = #(); ATSOps.GetFiles &fileList
+		local toClean = #()
+		for f in fileList do (
+			if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
+			if not (doesFileExist f) do append toClean f
 		)
+		if toClean.count > 0 then (
+			ATSOps.ClearSelection(); ATSOps.SelectFiles toClean; ATSOps.ClearSelection()
+			messageBox ("Found " + toClean.count as string + " missing assets.")
+		) else messageBox "No missing assets found."
 	)
-
-	rollout rol_dashboard "1. COLLECTION DASHBOARD"
-	(
-		group "Destination"
-		(
-			radiobuttons rdo_location "" labels:#("Relative (..\\Assets)", "Custom Path") default:1 columns:1 align:#left offset:[4,0]
-			label lbl_p "Current Path:" align:#left offset:[4,4]
-			edittext et_customPath "" text:"C:\\" readOnly:false enabled:false width:232 align:#left offset:[4,0]
-			button btn_pickPath "BROWSE..." width:116 height:20 across:2 align:#left offset:[4,4] enabled:false
-			button btn_openFolder "OUTPUT" width:116 height:20 align:#right offset:[-4,4]
-			label lbl_preview " ..\\Assets\\" style_sunkenedge:true width:232 height:16 align:#left offset:[4,4]
-		)
-		group "Processing Options"
-		(
-			checkbox cb_organize "Organize by Type (Textures/Proxies)" checked:true align:#left
-			checkbox cb_relink "Relink Scene to New Location" checked:true align:#left
-			checkbox cb_moveFiles "Move Files (Delete Source)" checked:false align:#left tooltip:"WARNING: This will delete files from the original location after copying."
-			checkbox cb_saveScene "Save Copy of Max File" checked:true align:#left tooltip:"Saves the .max scene into the root of the collection folder"
-			label lbl_ver "Save Max Version:" align:#left across:2 offset:[0,3]
-			dropdownlist ddl_version "" items:#("Current", "2024", "2023", "2022", "2021") width:154 align:#right
-		)
-		group "Stats Overview"
-		(
-			label lbl_stat_total "Assets: 0 / 0  |  Textures: 0/0" align:#left offset:[4,0]
-			button btn_refresh "REFRESH ASSET CACHE" width:232 height:20 align:#center tooltip:"Keyboard: Alt+R"
-		)
-		button btn_run "COLLECT ASSETS" width:118 height:32 align:#left across:2 offset:[4,4]
-		button btn_archive "ZIP (.ZIP)" width:118 height:32 align:#right offset:[-4,4]
-		button btn_stop "STOP PROCESS" width:232 height:32 align:#center offset:[0,-40] visible:false
-		
-		on rdo_location changed state do (et_customPath.enabled = (state == 2); btn_pickPath.enabled = (state == 2); EasyAssetManagerUI.updatePreview())
-		on cb_organize changed state do EasyAssetManagerUI.updatePreview()
-		on btn_pickPath pressed do (local p = getSavePath(); if p!=undefined do (et_customPath.text = p; EasyAssetManagerUI.updatePreview()))
-		on btn_run pressed do EasyAssetManagerUI.processAssets et_customPath.text (rdo_location.state==1) cb_organize.checked cb_relink.checked true false ddl_version.selected doMove:cb_moveFiles.checked
-		on btn_archive pressed do (if rdo_location.state == 1 and maxFilePath == "" do (messageBox "Please save scene first."; return false); EasyAssetManagerUI.processAssets et_customPath.text (rdo_location.state==1) cb_organize.checked false true true ddl_version.selected)
-		on btn_openFolder pressed do (
-			local targetPath = undefined
-			if rdo_location.state == 1 then (if maxFilePath == "" do (messageBox "Please save scene first."; return false); targetPath = pathConfig.appendPath maxFilePath "Assets")
-			else targetPath = et_customPath.text
-			if doesDirectoryExist targetPath then shellLaunch "explorer.exe" ("\"" + targetPath + "\"")
-			else messageBox ("Output folder does not exist:\n" + targetPath)
-		)
-		on btn_refresh pressed do EasyAssetManagerUI.refreshAssetStats()
-		on btn_stop pressed do EasyAssetManagerUI.abortProcess = true
-	)
-
-	rollout rol_missing "2. MISSING ASSETS"
-	(
-		checkbutton ckb_filter_tex "TEX" width:32 height:14 across:4 checked:true align:#left offset:[4,0]
-		checkbutton ckb_filter_proxy "PRX" width:32 height:14 checked:true align:#left offset:[-4,0]
-		checkbutton ckb_filter_ies "IES" width:32 height:14 checked:true align:#left offset:[-12,0]
-		checkbutton ckb_filter_misc "MSC" width:32 height:14 checked:true align:#left offset:[-20,0]
-		
-		dotNetControl lv_missing "System.Windows.Forms.ListView" width:240 height:160 align:#center
-		
-		on ckb_filter_tex changed state do EasyAssetManagerUI.refreshAssetStats()
-		on ckb_filter_proxy changed state do EasyAssetManagerUI.refreshAssetStats()
-		on ckb_filter_ies changed state do EasyAssetManagerUI.refreshAssetStats()
-		on ckb_filter_misc changed state do EasyAssetManagerUI.refreshAssetStats()
-		
-		on lv_missing MouseUp arg do EasyAssetManagerUI.lv_missing_MouseUp arg
-		on lv_missing DoubleClick arg do EasyAssetManagerUI.lv_missing_DoubleClick arg
-	)
-
-	rollout rol_relink "3. SMART RELINK"
-	(
-		label lbl_search_title "Smart Search Paths (Drag & Drop):" align:#left offset:[4,0]
-		dotNetControl lb_searchPaths "System.Windows.Forms.ListBox" width:240 height:64 align:#center
-		
-		button btn_addPath "ADD" width:52 height:20 across:3 align:#left offset:[4,0]
-		button btn_remPath "DEL" width:52 height:20 align:#center
-		button btn_clearPath "CLEAR" width:52 height:20 align:#right offset:[-4,0]
-		
-		on rol_relink open do (
-			lb_searchPaths.AllowDrop = true
-			lb_searchPaths.BackColor = (dotNetClass "System.Drawing.Color").FromArgb 240 240 240
-		)
-		
-		on lb_searchPaths DragEnter arg do (
-			if arg.Data.GetDataPresent (dotNetClass "System.Windows.Forms.DataFormats").FileDrop then arg.Effect = arg.AllowedEffect.Copy
-			else arg.Effect = (dotNetClass "System.Windows.Forms.DragDropEffects").None
-		)
-		
-		on lb_searchPaths DragDrop arg do (
-			local files = arg.Data.GetData (dotNetClass "System.Windows.Forms.DataFormats").FileDrop
-			for f in files where doesDirectoryExist f do (
-				local exists = false
-				for i = 0 to lb_searchPaths.Items.Count-1 where (toLower (lb_searchPaths.Items.Item[i] as string)) == (toLower f) do exists = true
-				if not exists do lb_searchPaths.Items.Add f
+	
+	fn consolidateDuplicates = (
+		local fileList = #(); ATSOps.GetFiles &fileList
+		local uniqueFiles = #()
+		local dupCount = 0
+		for f in fileList do (
+			local fnm = filenameFromPath f
+			local found = false
+			for u in uniqueFiles where u[1] == fnm do (
+				found = true
+				if u[2] != f do (
+					ATSOps.SelectFiles #(f); ATSOps.RetargetSelection u[2]
+					dupCount += 1
+				)
 			)
-			EasyAssetManagerUI.saveSettings()
+			if not found do append uniqueFiles #(fnm, f)
 		)
-		checkbox chk_rec "Recursive Search" checked:true align:#left offset:[8,4]
-		checkbox chk_scene "Search in Scene Dir" checked:true align:#left offset:[8,0]
-		checkbox chk_ignoreExt "Ignore Extension" checked:false align:#left offset:[8,0] tooltip:"Match 'file.png' to 'file.jpg'"
-		checkbox chk_fuzzy "Fuzzy Search" checked:false align:#left offset:[8,0] tooltip:"Match similar names (slow)"
-		button btn_findRelink "START SEARCH & RELINK" width:232 height:28 align:#center offset:[0,8] 
+		refreshAssetStats(); messageBox ("Consolidated " + dupCount as string + " duplicate references.")
+	)
+	
+	fn convertToUNC toUNC:true = (
+		local fileList = #(); ATSOps.GetFiles &fileList
+		local count = 0
+		for f in fileList do (
+			local newPath = if toUNC then (pathConfig.normalizePath f) else (pathConfig.unNormalizePath f)
+			if newPath != f do (
+				ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newPath
+				count += 1
+			)
+		)
+		refreshAssetStats(); messageBox ("Converted " + count as string + " paths.")
+	)
+	
+	fn stripAllPaths = (
+		if not (queryBox "Strip all asset paths? This will make assets 'Missing' unless they are in the project folder.") do return false
+		local fileList = #(); ATSOps.GetFiles &fileList
+		for f in fileList do (
+			local fnm = filenameFromPath f
+			ATSOps.SelectFiles #(f); ATSOps.RetargetSelection fnm
+		)
+		refreshAssetStats(); messageBox "All paths stripped."
+	)
+	
+	local ck_tex, ck_prx, ck_ies, ck_msc, ck_rec, ck_fuz
+	
+	fn selectAssetsInScene = (
+		if lv_assets.SelectedItems.Count == 0 do return false
+		local selectedNodes = #()
+		local targetFiles = #()
+		for i = 0 to lv_assets.SelectedItems.Count-1 do append targetFiles (lv_assets.SelectedItems.Item[i].Tag)
 		
-		on btn_addPath pressed do (local p = getSavePath caption:"Select Search Directory"; if p != undefined do (lb_searchPaths.Items.Add p; EasyAssetManagerUI.saveSettings()))
-		on btn_remPath pressed do (if lb_searchPaths.SelectedIndex >= 0 do (lb_searchPaths.Items.RemoveAt lb_searchPaths.SelectedIndex; EasyAssetManagerUI.saveSettings()))
-		on btn_clearPath pressed do (lb_searchPaths.Items.Clear(); EasyAssetManagerUI.saveSettings())
-		on btn_findRelink pressed do EasyAssetManagerUI.searchAndRelink()
+		local allMaps = getClassInstances BitmapTexture
+		try(join allMaps (getClassInstances CoronaBitmap))catch()
+		try(join allMaps (getClassInstances VRayBitmap))catch()
+
+		for m in allMaps do (
+			local fName = try(m.filename)catch("")
+			if fName != "" and (findItem targetFiles fName) > 0 do (
+				local depNodes = refs.dependentNodes m
+				for r in depNodes do if isValidNode r do appendIfUnique selectedNodes r
+			)
+		)
+		
+		-- Handle Proxies/IES if needed (Simplified for now)
+		for o in objects do (
+			local p = try(o.filename)catch(try(o.proxyFilename)catch(""))
+			if p != "" and (findItem targetFiles p) > 0 do appendIfUnique selectedNodes o
+		)
+		
+		if selectedNodes.count > 0 then (
+			select selectedNodes
+			messageBox ("Selected " + selectedNodes.count as string + " objects.")
+		) else messageBox "No objects found using these assets in the scene."
+	)
+	
+	fn openAssetPreview = (
+		if lv_assets.SelectedItems.Count == 0 do return false
+		local f = lv_assets.SelectedItems.Item[0].Tag
+		if doesFileExist f then shellLaunch f "" else messageBox "File not found."
+	)
+	
+	fn generateReport = (
+		if lv_assets.Items.Count == 0 do (messageBox "No assets to export."; return false)
+		
+		local sfd = dotNetObject "System.Windows.Forms.SaveFileDialog"
+		sfd.Filter = "CSV Files (*.csv)|*.csv|Text Files (*.txt)|*.txt"
+		sfd.FileName = "AssetReport_" + (getFilenameFile maxFileName)
+		sfd.RestoreDirectory = true
+		
+		if sfd.ShowDialog() == (dotNetClass "System.Windows.Forms.DialogResult").OK do (
+			local filePath = sfd.FileName
+			local fs = createFile filePath
+			if fs != undefined then (
+				format "Asset Name,Type,Status,Full Path\n" to:fs
+				
+				for i = 0 to lv_assets.Items.Count-1 do (
+					local item = lv_assets.Items.Item[i]
+					local aName = item.Text
+					local aType = item.SubItems.Item[1].Text
+					local aStatus = item.SubItems.Item[2].Text
+					local aPath = item.Tag
+					
+					format "%,%,%,%\n" aName aType aStatus aPath to:fs
+				)
+				
+				close fs
+				messageBox ("Report saved to:\n" + filePath)
+			) else (
+				messageBox "Error creating file. Check permissions."
+			)
+		)
+	)
+	
+	fn replaceAsset = (
+		if lv_assets.SelectedItems.Count == 0 do return false
+		local newFile = getOpenFileName caption:"Select Replacement Asset"
+		if newFile != undefined do (
+			local targets = #()
+			for i = 0 to lv_assets.SelectedItems.Count-1 do append targets (lv_assets.SelectedItems.Item[i].Tag)
+			ATSOps.ClearSelection()
+			ATSOps.SelectFiles targets
+			ATSOps.RetargetSelection newFile
+			refreshAssetStats()
+			messageBox "Assets Replaced."
+		)
+	)
+	
+	fn styleListView lv = (
+		lv.View = (dotNetClass "System.Windows.Forms.View").Details
+		lv.FullRowSelect = true
+		lv.HeaderStyle = (dotNetClass "System.Windows.Forms.ColumnHeaderStyle").Nonclickable
+		lv.BackColor = clr_bg_sec
+		lv.ForeColor = clr_text
+		lv.BorderStyle = (dotNetClass "System.Windows.Forms.BorderStyle").None
+		lv.OwnerDraw = true
+	)
+	
+	fn lv_DrawColumnHeader s e = (
+		e.DrawBackground()
+		local flags = (dotNetClass "System.Windows.Forms.TextFormatFlags").VerticalCenter
+		(dotNetClass "System.Windows.Forms.TextRenderer").DrawText e.Graphics e.Header.Text font_bold e.Bounds clr_text e.BackColor flags
+	)
+	
+	fn lv_DrawSubItem s e = (
+		local flags = (dotNetClass "System.Windows.Forms.TextFormatFlags").VerticalCenter
+		local status = e.Item.SubItems.Item[2].Text
+		local rowClr = if status == "MISSING" then clr_danger else clr_success
+		
+		if e.ColumnIndex == 0 then (
+			local brush = dotNetObject "System.Drawing.SolidBrush" rowClr
+			e.Graphics.FillEllipse brush (e.Bounds.X + 2) (e.Bounds.Y + 4) 8 8
+			(dotNetClass "System.Windows.Forms.TextRenderer").DrawText e.Graphics e.Item.Text font_main (dotNetObject "System.Drawing.Rectangle" (e.Bounds.X + 15) e.Bounds.Y (e.Bounds.Width - 15) e.Bounds.Height) clr_text flags
+		) else (
+			(dotNetClass "System.Windows.Forms.TextRenderer").DrawText e.Graphics e.SubItem.Text font_main e.Bounds clr_text flags
+		)
 	)
 
-	rollout rol_tools "4. UTILITIES"
-	(
-		button btn_cleanup "AUTO-CLEAN UNUSED ASSETS" width:232 height:24 align:#center offset:[0,4]
-		button btn_consolidate "CONSOLIDATE DUPLICATES" width:232 height:24 align:#center
+
+	-- =========================================================================
+	-- DOTNET UI BUILDER
+	-- =========================================================================
+	
+	fn styleButton btn w:100 h:30 = (
+		btn.Size = dotNetObject "System.Drawing.Size" w h
+		btn.FlatStyle = (dotNetClass "System.Windows.Forms.FlatStyle").Flat
+		btn.FlatAppearance.BorderSize = 0
+		btn.BackColor = clr_accent
+		btn.ForeColor = clr_text
+		btn.Font = font_bold
+		btn.Cursor = (dotNetClass "System.Windows.Forms.Cursors").Hand
+	)
+	
+	fn createUI = (
+		form = dotNetObject "System.Windows.Forms.Form"
+		form.Text = "Easy Asset Manager v3.1 (Responsive)"
+		form.Size = dotNetObject "System.Drawing.Size" 360 800
+		form.MinimumSize = dotNetObject "System.Drawing.Size" 300 600
+		form.BackColor = clr_bg
+		form.StartPosition = (dotNetClass "System.Windows.Forms.FormStartPosition").CenterScreen
+		form.FormBorderStyle = (dotNetClass "System.Windows.Forms.FormBorderStyle").Sizable
 		
-		button btn_toUNC "TO UNC" width:113 height:24 across:2 align:#left offset:[4,0]
-		button btn_toDrive "TO DRIVE" width:113 height:24 align:#right offset:[-4,0]
+		tabs = dotNetObject "System.Windows.Forms.TabControl"
+		tabs.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
 		
-		button btn_strip "STRIP ALL PATHS" width:232 height:20 align:#center offset:[0,8]
-		button btn_export "EXPORT ASSET REPORT" width:232 height:20 align:#center
+		tab_dash = dotNetObject "System.Windows.Forms.TabPage" "DASHBOARD"
+		tab_assets = dotNetObject "System.Windows.Forms.TabPage" "ASSETS"
+		tab_tools = dotNetObject "System.Windows.Forms.TabPage" "TOOLS"
 		
-		on btn_cleanup pressed do EasyAssetManagerUI.cleanupUnusedAssets()
-		on btn_consolidate pressed do if queryBox "Consolidate assets with same filenames into single references?" do EasyAssetManagerUI.consolidateDuplicates()
-		on btn_toUNC pressed do if queryBox "Convert all mapped drive paths (G:\...) to network UNC paths (\\SERVER\...)?" do EasyAssetManagerUI.togglePathsToUNC()
-		on btn_toDrive pressed do if queryBox "Convert all UNC paths to their equivalent mapped drive letters?" do EasyAssetManagerUI.togglePathsToDrive()
-		on btn_strip pressed do if queryBox "Are you sure you want to strip all asset paths?" do EasyAssetManagerUI.stripAllPaths()
-		on btn_export pressed do EasyAssetManagerUI.exportAssetReport()
+		for t in #(tab_dash, tab_assets, tab_tools) do (
+			t.BackColor = clr_bg
+			tabs.TabPages.Add t
+		)
+		form.Controls.Add tabs
+
+		------------------------------------------------------------------------------------------------------
+		-- DASHBOARD TAB (Table Layout)
+		------------------------------------------------------------------------------------------------------
+		local tlp_dash = dotNetObject "System.Windows.Forms.TableLayoutPanel"
+		tlp_dash.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		tlp_dash.ColumnCount = 1; tlp_dash.RowCount = 4
+		tlp_dash.Padding = dotNetObject "System.Windows.Forms.Padding" 10
+		tlp_dash.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_dash.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_dash.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_dash.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 100)
+		tab_dash.Controls.Add tlp_dash
+
+		-- 1. SCENE HEALTH
+		local gp_health = dotNetObject "System.Windows.Forms.Panel"; gp_health.AutoSize = true; gp_health.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
+		local lbl_health = dotNetObject "System.Windows.Forms.Label"; lbl_health.Text = "SCENE HEALTH:"; lbl_health.ForeColor = clr_text; lbl_health.AutoSize = true; lbl_health.Location = dotNetObject "System.Drawing.Point" 0 0
+		pb_health_dn = dotNetObject "System.Windows.Forms.ProgressBar"; pb_health_dn.Height = 10; pb_health_dn.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Bottom
+		lbl_stat_total_dn = dotNetObject "System.Windows.Forms.Label"; lbl_stat_total_dn.Text = "Assets: 0 / 0 | MISSING: 0"; lbl_stat_total_dn.ForeColor = clr_text; lbl_stat_total_dn.AutoSize = true; lbl_stat_total_dn.Location = dotNetObject "System.Drawing.Point" 0 20
+		gp_health.Controls.AddRange #(lbl_health, lbl_stat_total_dn, pb_health_dn)
+		gp_health.Height = 50 
+		tlp_dash.Controls.Add gp_health 0 0
+
+		-- 2. DESTINATION & OPTIONS
+		local gp_path = dotNetObject "System.Windows.Forms.GroupBox"; gp_path.Text = "SETTINGS & PATH"; gp_path.ForeColor = clr_accent; gp_path.AutoSize = true; gp_path.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
+		local tlp_path = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_path.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_path.AutoSize = true; tlp_path.ColumnCount = 1
+		
+		rdo_rel = dotNetObject "System.Windows.Forms.RadioButton"; rdo_rel.Text = "Relative (..\\Assets)"; rdo_rel.ForeColor = clr_text; rdo_rel.Checked = true; rdo_rel.AutoSize = true
+		local rdo_cus = dotNetObject "System.Windows.Forms.RadioButton"; rdo_cus.Text = "Custom Path"; rdo_cus.ForeColor = clr_text; rdo_cus.AutoSize = true
+		et_path = dotNetObject "System.Windows.Forms.TextBox"; et_path.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; et_path.BackColor = clr_bg_sec; et_path.ForeColor = clr_text
+		
+		-- Browse/Open Buttons (50% Split)
+		local tlp_brow = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_brow.Height = 30; tlp_brow.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
+		tlp_brow.ColumnCount = 2; tlp_brow.RowCount = 1
+		tlp_brow.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		tlp_brow.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		
+		btn_browse = dotNetObject "System.Windows.Forms.Button"; styleButton btn_browse; btn_browse.Text = "BROWSE"; btn_browse.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_brow.Controls.Add btn_browse 0 0
+		btn_open = dotNetObject "System.Windows.Forms.Button"; styleButton btn_open; btn_open.Text = "OPEN"; btn_open.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_brow.Controls.Add btn_open 1 0
+
+		ck_org = dotNetObject "System.Windows.Forms.CheckBox"; ck_org.Text = "Organize by Type"; ck_org.ForeColor = clr_text; ck_org.Checked = true; ck_org.AutoSize = true
+		ck_rel_scene = dotNetObject "System.Windows.Forms.CheckBox"; ck_rel_scene.Text = "Relink Scene"; ck_rel_scene.ForeColor = clr_text; ck_rel_scene.Checked = true; ck_rel_scene.AutoSize = true
+		
+		tlp_path.Controls.Add rdo_rel; tlp_path.Controls.Add rdo_cus; tlp_path.Controls.Add et_path; tlp_path.Controls.Add tlp_brow; tlp_path.Controls.Add ck_org; tlp_path.Controls.Add ck_rel_scene
+		gp_path.Controls.Add tlp_path
+		tlp_dash.Controls.Add gp_path 0 1
+
+		-- 3. ACTIONS
+		btn_refresh = dotNetObject "System.Windows.Forms.Button"; styleButton btn_refresh; btn_refresh.Height = 30; btn_refresh.Text = "REFRESH ASSET CACHE"; btn_refresh.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
+		
+		-- Submit Buttons (50% Split)
+		local tlp_submit = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_submit.Height = 40; tlp_submit.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
+		tlp_submit.ColumnCount = 2; tlp_submit.RowCount = 1
+		tlp_submit.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		tlp_submit.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		
+		btn_run = dotNetObject "System.Windows.Forms.Button"; styleButton btn_run; btn_run.Text = "COLLECT"; btn_run.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_submit.Controls.Add btn_run 0 0
+		btn_zip = dotNetObject "System.Windows.Forms.Button"; styleButton btn_zip; btn_zip.Text = "ZIP"; btn_zip.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_submit.Controls.Add btn_zip 1 0
+		
+		tlp_dash.Controls.Add btn_refresh 0 2
+		tlp_dash.Controls.Add tlp_submit 0 3
+
+		------------------------------------------------------------------------------------------------------
+		-- ASSETS TAB (Split Layout)
+		------------------------------------------------------------------------------------------------------
+		local split = dotNetObject "System.Windows.Forms.SplitContainer"
+		split.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		split.Orientation = (dotNetClass "System.Windows.Forms.Orientation").Horizontal
+		split.SplitterDistance = 400
+		tab_assets.Controls.Add split
+		
+		-- TOP: LIST & FILTERS
+		local tlp_ass = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_ass.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		tlp_ass.RowCount = 3; tlp_ass.ColumnCount = 1
+		tlp_ass.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_ass.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_ass.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 100)
+		
+		local flp_fil = dotNetObject "System.Windows.Forms.FlowLayoutPanel"; flp_fil.AutoSize = true; flp_fil.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		ck_tex = dotNetObject "System.Windows.Forms.CheckBox"; ck_tex.Text = "TEX"; ck_tex.Checked = true; ck_tex.ForeColor = clr_text; ck_tex.Width = 50; flp_fil.Controls.Add ck_tex
+		ck_prx = dotNetObject "System.Windows.Forms.CheckBox"; ck_prx.Text = "PRX"; ck_prx.Checked = true; ck_prx.ForeColor = clr_text; ck_prx.Width = 50; flp_fil.Controls.Add ck_prx
+		ck_ies = dotNetObject "System.Windows.Forms.CheckBox"; ck_ies.Text = "IES"; ck_ies.Checked = true; ck_ies.ForeColor = clr_text; ck_ies.Width = 50; flp_fil.Controls.Add ck_ies
+		ck_msc = dotNetObject "System.Windows.Forms.CheckBox"; ck_msc.Text = "MSC"; ck_msc.Checked = true; ck_msc.ForeColor = clr_text; ck_msc.Width = 50; flp_fil.Controls.Add ck_msc
+		btn_show_all = dotNetObject "System.Windows.Forms.Button"; styleButton btn_show_all w:100 h:24; btn_show_all.Text = "MISSING ONLY"; btn_show_all.BackColor = clr_danger; flp_fil.Controls.Add btn_show_all
+		
+		et_search = dotNetObject "System.Windows.Forms.TextBox"; et_search.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; et_search.BackColor = clr_bg_sec; et_search.ForeColor = clr_text; et_search.BorderStyle = (dotNetClass "System.Windows.Forms.BorderStyle").FixedSingle
+		
+		cms_assets = dotNetObject "System.Windows.Forms.ContextMenuStrip"
+		local mi_sel = cms_assets.Items.Add "Select in Scene"
+		local mi_pre = cms_assets.Items.Add "Preview Asset"
+		local mi_rep = cms_assets.Items.Add "Replace Asset"
+		lv_assets = dotNetObject "System.Windows.Forms.ListView"; lv_assets.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; styleListView lv_assets
+		lv_assets.ContextMenuStrip = cms_assets
+		lv_assets.Columns.Add "Asset" 200; lv_assets.Columns.Add "Type" 50; lv_assets.Columns.Add "Status" 80
+		dotNet.addEventHandler lv_assets "DrawColumnHeader" lv_DrawColumnHeader
+		dotNet.addEventHandler lv_assets "DrawSubItem" lv_DrawSubItem
+		
+		tlp_ass.Controls.Add flp_fil 0 0; tlp_ass.Controls.Add et_search 0 1; tlp_ass.Controls.Add lv_assets 0 2
+		split.Panel1.Controls.Add tlp_ass
+		
+		-- BOTTOM: RELINK
+		local gp_rel = dotNetObject "System.Windows.Forms.GroupBox"; gp_rel.Text = "SMART RELINK"; gp_rel.ForeColor = clr_text; gp_rel.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		local tlp_rel = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_rel.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		tlp_rel.RowCount = 3; tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 100)
+		tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		
+		lb_paths = dotNetObject "System.Windows.Forms.ListBox"; lb_paths.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; lb_paths.BackColor = clr_bg_sec; lb_paths.ForeColor = clr_text; lb_paths.BorderStyle = (dotNetClass "System.Windows.Forms.BorderStyle").FixedSingle; lb_paths.AllowDrop = true
+		
+		-- Relink Buttons (33% Split)
+		local tlp_rel_btns = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_rel_btns.Height = 30; tlp_rel_btns.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_rel_btns.AutoSize = true
+		tlp_rel_btns.ColumnCount = 3; tlp_rel_btns.RowCount = 1
+		tlp_rel_btns.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 33.33)
+		tlp_rel_btns.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 33.33)
+		tlp_rel_btns.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 33.33)
+		
+		btn_add = dotNetObject "System.Windows.Forms.Button"; styleButton btn_add; btn_add.Text = "ADD"; btn_add.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_rel_btns.Controls.Add btn_add 0 0
+		btn_rem = dotNetObject "System.Windows.Forms.Button"; styleButton btn_rem; btn_rem.Text = "DEL"; btn_rem.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_rel_btns.Controls.Add btn_rem 1 0
+		btn_clr = dotNetObject "System.Windows.Forms.Button"; styleButton btn_clr; btn_clr.Text = "CLR"; btn_clr.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_rel_btns.Controls.Add btn_clr 2 0
+
+		-- Relink Options Checkboxes
+		local flp_rel_opt = dotNetObject "System.Windows.Forms.FlowLayoutPanel"; flp_rel_opt.AutoSize = true; flp_rel_opt.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		ck_rec = dotNetObject "System.Windows.Forms.CheckBox"; ck_rec.Text = "Recursive"; ck_rec.ForeColor = clr_text; ck_rec.AutoSize = true; flp_rel_opt.Controls.Add ck_rec
+		ck_fuz = dotNetObject "System.Windows.Forms.CheckBox"; ck_fuz.Text = "Fuzzy"; ck_fuz.ForeColor = clr_text; ck_fuz.AutoSize = true; flp_rel_opt.Controls.Add ck_fuz
+		ck_scn = dotNetObject "System.Windows.Forms.CheckBox"; ck_scn.Text = "Scene Dir"; ck_scn.ForeColor = clr_text; ck_scn.AutoSize = true; ck_scn.Checked = true; flp_rel_opt.Controls.Add ck_scn
+		
+		-- Container for Relink Buttons + Checkboxes
+		local tlp_rel_mid = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_rel_mid.AutoSize = true; tlp_rel_mid.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_rel_mid.ColumnCount = 1 
+		tlp_rel_mid.Controls.Add tlp_rel_btns; tlp_rel_mid.Controls.Add flp_rel_opt
+		
+		btn_relink_run = dotNetObject "System.Windows.Forms.Button"; styleButton btn_relink_run w:200 h:35; btn_relink_run.Text = "START RELINK"; btn_relink_run.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		
+		tlp_rel.Controls.Add lb_paths 0 0; tlp_rel.Controls.Add tlp_rel_mid 0 1; tlp_rel.Controls.Add btn_relink_run 0 2
+		gp_rel.Controls.Add tlp_rel
+		split.Panel2.Controls.Add gp_rel
+		
+		------------------------------------------------------------------------------------------------------
+		-- TOOLS TAB (Table Layout)
+		------------------------------------------------------------------------------------------------------
+		local tlp_tools = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_tools.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Padding = dotNetObject "System.Windows.Forms.Padding" 10
+		tlp_tools.ColumnCount = 2; tlp_tools.RowCount = 8
+		tlp_tools.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		tlp_tools.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		
+		for i = 0 to 7 do tlp_tools.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Absolute 40)
+		
+		btn_cleanup = dotNetObject "System.Windows.Forms.Button"; styleButton btn_cleanup; btn_cleanup.Text = "AUTO-CLEAN UNUSED"; btn_cleanup.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_cleanup 0 0
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 0
+		
+		btn_cons = dotNetObject "System.Windows.Forms.Button"; styleButton btn_cons; btn_cons.Text = "CONSOLIDATE DUPLICATES"; btn_cons.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_cons 0 1
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 1
+		
+		btn_unc = dotNetObject "System.Windows.Forms.Button"; styleButton btn_unc; btn_unc.Text = "TO UNC"; btn_unc.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_unc 0 2
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 2
+		
+		btn_drv = dotNetObject "System.Windows.Forms.Button"; styleButton btn_drv; btn_drv.Text = "TO DRIVE"; btn_drv.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_drv 0 3
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 3
+		
+		btn_strip = dotNetObject "System.Windows.Forms.Button"; styleButton btn_strip; btn_strip.Text = "STRIP ALL PATHS"; btn_strip.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_strip 0 4
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 4
+		
+		local btn_xref = dotNetObject "System.Windows.Forms.Button"; styleButton btn_xref; btn_xref.Text = "REFRESH XREFS"; btn_xref.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_xref 0 5
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 5
+		
+		btn_export = dotNetObject "System.Windows.Forms.Button"; styleButton btn_export; btn_export.Text = "EXPORT REPORT"; btn_export.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_tools.Controls.Add btn_export 0 6
+		tlp_tools.Controls.Add (createDummy clr:clr_bg) 1 6
+		
+		tab_tools.Controls.Add tlp_tools
+
+		-- EVENTS (Restoring all connections)
+		dotNet.addEventHandler btn_refresh "Click" (fn onRefresh s e = refreshAssetStats())
+		dotNet.addEventHandler btn_browse "Click" (fn onBrowse s e = (local p = getSavePath(); if p != undefined do (et_path.Text = p)))
+		dotNet.addEventHandler btn_open "Click" (fn onOpen s e = (local p = if rdo_rel.Checked then (pathConfig.appendPath maxFilePath "Assets") else et_path.Text; if doesDirectoryExist p then shellLaunch p "" else messageBox "Path does not exist"))
+		dotNet.addEventHandler btn_run "Click" (fn onRun s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked ck_rel_scene.Checked true false))
+		dotNet.addEventHandler btn_zip "Click" (fn onZip s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked false true true))
+		dotNet.addEventHandler ck_tex "CheckedChanged" (fn onC1 s e = refreshAssetStats())
+		dotNet.addEventHandler ck_prx "CheckedChanged" (fn onC2 s e = refreshAssetStats())
+		dotNet.addEventHandler ck_ies "CheckedChanged" (fn onC3 s e = refreshAssetStats())
+		dotNet.addEventHandler ck_msc "CheckedChanged" (fn onC4 s e = refreshAssetStats())
+		dotNet.addEventHandler btn_show_all "Click" (fn onShowAll s e = (
+			show_all_assets = not show_all_assets
+			btn_show_all.Text = if show_all_assets then "SHOW ALL" else "MISSING ONLY"
+			btn_show_all.BackColor = if show_all_assets then clr_success else clr_danger
+			refreshAssetStats()
+		))
+		dotNet.addEventHandler et_search "TextChanged" (fn onSearch s e = refreshAssetStats())
+		dotNet.addEventHandler lv_assets "DoubleClick" (fn onDbl s e = selectAssetsInScene())
+		dotNet.addEventHandler mi_sel "Click" (fn onMiSel s e = selectAssetsInScene())
+		dotNet.addEventHandler mi_pre "Click" (fn onMiPre s e = openAssetPreview())
+		dotNet.addEventHandler mi_rep "Click" (fn onMiRep s e = replaceAsset())
+		dotNet.addEventHandler btn_cleanup "Click" (fn onCleanup s e = cleanupUnusedAssets())
+		dotNet.addEventHandler btn_cons "Click" (fn onCons s e = consolidateDuplicates())
+		dotNet.addEventHandler btn_unc "Click" (fn onUNC s e = convertToUNC toUNC:true)
+		dotNet.addEventHandler btn_drv "Click" (fn onDrv s e = convertToUNC toUNC:false)
+		dotNet.addEventHandler btn_strip "Click" (fn onStrip s e = stripAllPaths())
+		dotNet.addEventHandler btn_export "Click" (fn onExp s e = generateReport())
+		dotNet.addEventHandler btn_xref "Click" (fn onXref s e = (xrefs.updateAllXRefs(); messageBox "All XRefs Refreshed."))
+		dotNet.addEventHandler btn_add "Click" (fn onAdd s e = (local p = getSavePath(); if p != undefined do lb_paths.Items.Add p; saveSettings()))
+		dotNet.addEventHandler btn_rem "Click" (fn onRem s e = (if lb_paths.SelectedIndex != -1 do lb_paths.Items.RemoveAt lb_paths.SelectedIndex; saveSettings()))
+		dotNet.addEventHandler btn_clr "Click" (fn onClr s e = (lb_paths.Items.Clear(); saveSettings()))
+		dotNet.addEventHandler btn_relink_run "Click" (fn onRelinkRun s e = searchAndRelink ck_rec.Checked ck_fuz.Checked ck_scn.Checked)
+		dotNet.addEventHandler lb_paths "DragEnter" (fn onDE s e = (if e.Data.GetDataPresent (dotNetClass "DataFormats").FileDrop then e.Effect = (dotNetClass "DragDropEffects").Copy))
+		dotNet.addEventHandler lb_paths "DragDrop" (fn onDD s e = (local files = e.Data.GetData (dotNetClass "DataFormats").FileDrop; for f in files do if doesDirectoryExist f do lb_paths.Items.Add f; saveSettings()))
+		
+		EasyAssetManagerWin = form
+		loadSettings()
+		refreshAssetStats()
+		local maxHandle = dotNetObject "System.IntPtr" (windows.getMAXHWND())
+		local nativeWindow = dotNetObject "System.Windows.Forms.NativeWindow"
+		nativeWindow.AssignHandle maxHandle
+		form.Show nativeWindow
 	)
 
-	createDialog EasyAssetManagerUI width:272 height:730 style:#(#style_titlebar, #style_border, #style_sysmenu, #style_resizing) minSize:[240, 400]
+	createUI()
 )
