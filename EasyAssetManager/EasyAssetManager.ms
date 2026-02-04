@@ -1,6 +1,6 @@
 macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 (
-	-- Easy Asset Manager v1.6
+	-- Easy Asset Manager v2.0
 	-- Features: Collection, Relinking, Dashboard, Recursive Search, Persistence, Zip, Strip Paths, Stop, Fuzzy Search, Cleanup, Archiver
 	
 	try(destroyDialog EasyAssetManagerUI)catch()
@@ -34,13 +34,13 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 	-- Rollout Prototypes
 	local rol_dashboard, rol_missing, rol_relink, rol_tools
 
-	rollout EasyAssetManagerUI "Easy Asset Manager v2.0" width:340 height:690
+	rollout EasyAssetManagerUI "Easy Asset Manager v2.0" width:272 height:730
 	(
-		label lbl_health "SCENE HEALTH:" pos:[10,5] align:#left
-		progressBar pb_health "" color:green width:320 height:8 pos:[10,20]
-		progressBar pb_job "" color:clr_azure width:320 height:8 pos:[10,32] visible:false
+		label lbl_health "SCENE HEALTH:" pos:[8,4] align:#left
+		progressBar pb_health "" color:green width:256 height:6 pos:[8,16]
+		progressBar pb_job "" color:clr_azure width:256 height:6 pos:[8,25] visible:false
 		
-		subRollout theSubRollout "" width:330 height:640 pos:[5,45]
+		subRollout theSubRollout "" width:264 height:690 pos:[4,36]
 		
 		-- =========================================================================
 		-- LOGIC FUNCTIONS (INSIDE ROLLOUT)
@@ -518,18 +518,22 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 				local scale = amin #((targetRes as float / w), (targetRes as float / h))
 				local nw = (w * scale) as integer; local nh = (h * scale) as integer
 				
+				-- Get format BEFORE disposing original image
+				local fmt = img.RawFormat
+				
 				local newImg = dotNetObject "System.Drawing.Bitmap" nw nh
 				local g = (dotNetClass "System.Drawing.Graphics").FromImage newImg
 				g.InterpolationMode = (dotNetClass "System.Drawing.Drawing2D.InterpolationMode").HighQualityBicubic
 				g.DrawImage img 0 0 nw nh
 				
-				img.Dispose(); g.Dispose()
+				-- Now safe to dispose original image and graphics
+				img.Dispose()
+				g.Dispose()
 				
-						local tempPath = pathConfig.appendPath (sysInfo.tempDir) (filenameFromPath filename)
-						local formatIdx = (dotNetClass "System.Drawing.Imaging.ImageFormat")
-						local fmt = img.RawFormat
-						newImg.Save tempPath fmt
-						newImg.Dispose()
+				-- Save resized image to temp location
+				local tempPath = pathConfig.appendPath (sysInfo.tempDir) (filenameFromPath filename)
+				newImg.Save tempPath fmt
+				newImg.Dispose()
 				
 				-- Replace original
 				deleteFile filename
@@ -609,8 +613,8 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 	)
 		
 		on EasyAssetManagerUI resized size do ( 
-			theSubRollout.width = size.x - 10
-			theSubRollout.height = size.y - 50 
+			theSubRollout.width = size.x - 8
+			theSubRollout.height = size.y - 40 
 		)
 	)
 
@@ -618,12 +622,12 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 	(
 		group "Destination"
 		(
-			radiobuttons rdo_location "" labels:#("Relative (..\\Assets)", "Custom Path") default:1 columns:1 align:#left offset:[5,0]
-			label lbl_p "Current Path:" align:#left offset:[5,5]
-			edittext et_customPath "" text:"C:\\" readOnly:false enabled:false width:290 align:#left offset:[5,0]
-			button btn_pickPath "BROWSE..." width:145 height:25 across:2 align:#left offset:[5,5] enabled:false
-			button btn_openFolder "OUTPUT" width:145 height:25 align:#right offset:[-5,5]
-			label lbl_preview " ..\\Assets\\" style_sunkenedge:true width:290 height:20 align:#left offset:[5,5]
+			radiobuttons rdo_location "" labels:#("Relative (..\\Assets)", "Custom Path") default:1 columns:1 align:#left offset:[4,0]
+			label lbl_p "Current Path:" align:#left offset:[4,4]
+			edittext et_customPath "" text:"C:\\" readOnly:false enabled:false width:232 align:#left offset:[4,0]
+			button btn_pickPath "BROWSE..." width:116 height:20 across:2 align:#left offset:[4,4] enabled:false
+			button btn_openFolder "OUTPUT" width:116 height:20 align:#right offset:[-4,4]
+			label lbl_preview " ..\\Assets\\" style_sunkenedge:true width:232 height:16 align:#left offset:[4,4]
 		)
 		group "Processing Options"
 		(
@@ -631,17 +635,17 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 			checkbox cb_relink "Relink Scene to New Location" checked:true align:#left
 			checkbox cb_moveFiles "Move Files (Delete Source)" checked:false align:#left tooltip:"WARNING: This will delete files from the original location after copying."
 			checkbox cb_saveScene "Save Copy of Max File" checked:true align:#left tooltip:"Saves the .max scene into the root of the collection folder"
-			label lbl_ver "Save Max Version:" align:#left across:2 offset:[0,4]
-			dropdownlist ddl_version "" items:#("Current", "2024", "2023", "2022", "2021") width:192 align:#right
+			label lbl_ver "Save Max Version:" align:#left across:2 offset:[0,3]
+			dropdownlist ddl_version "" items:#("Current", "2024", "2023", "2022", "2021") width:154 align:#right
 		)
 		group "Stats Overview"
 		(
-			label lbl_stat_total "Assets: 0 / 0  |  Textures: 0/0" align:#left offset:[5,0]
-			button btn_refresh "REFRESH ASSET CACHE" width:290 height:25 align:#center tooltip:"Keyboard: Alt+R"
+			label lbl_stat_total "Assets: 0 / 0  |  Textures: 0/0" align:#left offset:[4,0]
+			button btn_refresh "REFRESH ASSET CACHE" width:232 height:20 align:#center tooltip:"Keyboard: Alt+R"
 		)
-		button btn_run "COLLECT ASSETS" width:147 height:40 align:#left across:2 offset:[5,5]
-		button btn_archive "ZIP (.ZIP)" width:147 height:40 align:#right offset:[-5,5]
-		button btn_stop "STOP PROCESS" width:290 height:40 align:#center offset:[0,-50] visible:false
+		button btn_run "COLLECT ASSETS" width:118 height:32 align:#left across:2 offset:[4,4]
+		button btn_archive "ZIP (.ZIP)" width:118 height:32 align:#right offset:[-4,4]
+		button btn_stop "STOP PROCESS" width:232 height:32 align:#center offset:[0,-40] visible:false
 		
 		on rdo_location changed state do (et_customPath.enabled = (state == 2); btn_pickPath.enabled = (state == 2); EasyAssetManagerUI.updatePreview())
 		on cb_organize changed state do EasyAssetManagerUI.updatePreview()
@@ -661,12 +665,12 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 
 	rollout rol_missing "2. MISSING ASSETS"
 	(
-		checkbutton ckb_filter_tex "TEX" width:40 height:18 across:4 checked:true align:#left offset:[5,0]
-		checkbutton ckb_filter_proxy "PRX" width:40 height:18 checked:true align:#left offset:[-5,0]
-		checkbutton ckb_filter_ies "IES" width:40 height:18 checked:true align:#left offset:[-15,0]
-		checkbutton ckb_filter_misc "MSC" width:40 height:18 checked:true align:#left offset:[-25,0]
+		checkbutton ckb_filter_tex "TEX" width:32 height:14 across:4 checked:true align:#left offset:[4,0]
+		checkbutton ckb_filter_proxy "PRX" width:32 height:14 checked:true align:#left offset:[-4,0]
+		checkbutton ckb_filter_ies "IES" width:32 height:14 checked:true align:#left offset:[-12,0]
+		checkbutton ckb_filter_misc "MSC" width:32 height:14 checked:true align:#left offset:[-20,0]
 		
-		dotNetControl lv_missing "System.Windows.Forms.ListView" width:300 height:200 align:#center
+		dotNetControl lv_missing "System.Windows.Forms.ListView" width:240 height:160 align:#center
 		
 		on ckb_filter_tex changed state do EasyAssetManagerUI.refreshAssetStats()
 		on ckb_filter_proxy changed state do EasyAssetManagerUI.refreshAssetStats()
@@ -679,12 +683,12 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 
 	rollout rol_relink "3. SMART RELINK"
 	(
-		label lbl_search_title "Smart Search Paths (Drag & Drop):" align:#left offset:[5,0]
-		dotNetControl lb_searchPaths "System.Windows.Forms.ListBox" width:300 height:80 align:#center
+		label lbl_search_title "Smart Search Paths (Drag & Drop):" align:#left offset:[4,0]
+		dotNetControl lb_searchPaths "System.Windows.Forms.ListBox" width:240 height:64 align:#center
 		
-		button btn_addPath "ADD" width:65 height:25 across:3 align:#left offset:[5,0]
-		button btn_remPath "DEL" width:65 height:25 align:#center
-		button btn_clearPath "CLEAR" width:65 height:25 align:#right offset:[-5,0]
+		button btn_addPath "ADD" width:52 height:20 across:3 align:#left offset:[4,0]
+		button btn_remPath "DEL" width:52 height:20 align:#center
+		button btn_clearPath "CLEAR" width:52 height:20 align:#right offset:[-4,0]
 		
 		on rol_relink open do (
 			lb_searchPaths.AllowDrop = true
@@ -705,11 +709,11 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 			)
 			EasyAssetManagerUI.saveSettings()
 		)
-		checkbox chk_rec "Recursive Search" checked:true align:#left offset:[10,5]
-		checkbox chk_scene "Search in Scene Dir" checked:true align:#left offset:[10,0]
-		checkbox chk_ignoreExt "Ignore Extension" checked:false align:#left offset:[10,0] tooltip:"Match 'file.png' to 'file.jpg'"
-		checkbox chk_fuzzy "Fuzzy Search" checked:false align:#left offset:[10,0] tooltip:"Match similar names (slow)"
-		button btn_findRelink "START SEARCH & RELINK" width:290 height:35 align:#center offset:[0,10] 
+		checkbox chk_rec "Recursive Search" checked:true align:#left offset:[8,4]
+		checkbox chk_scene "Search in Scene Dir" checked:true align:#left offset:[8,0]
+		checkbox chk_ignoreExt "Ignore Extension" checked:false align:#left offset:[8,0] tooltip:"Match 'file.png' to 'file.jpg'"
+		checkbox chk_fuzzy "Fuzzy Search" checked:false align:#left offset:[8,0] tooltip:"Match similar names (slow)"
+		button btn_findRelink "START SEARCH & RELINK" width:232 height:28 align:#center offset:[0,8] 
 		
 		on btn_addPath pressed do (local p = getSavePath caption:"Select Search Directory"; if p != undefined do (lb_searchPaths.Items.Add p; EasyAssetManagerUI.saveSettings()))
 		on btn_remPath pressed do (if lb_searchPaths.SelectedIndex >= 0 do (lb_searchPaths.Items.RemoveAt lb_searchPaths.SelectedIndex; EasyAssetManagerUI.saveSettings()))
@@ -719,14 +723,14 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 
 	rollout rol_tools "4. UTILITIES"
 	(
-		button btn_cleanup "AUTO-CLEAN UNUSED ASSETS" width:290 height:30 align:#center offset:[0,5]
-		button btn_consolidate "CONSOLIDATE DUPLICATES" width:290 height:30 align:#center
+		button btn_cleanup "AUTO-CLEAN UNUSED ASSETS" width:232 height:24 align:#center offset:[0,4]
+		button btn_consolidate "CONSOLIDATE DUPLICATES" width:232 height:24 align:#center
 		
-		button btn_toUNC "TO UNC" width:142 height:30 across:2 align:#left offset:[5,0]
-		button btn_toDrive "TO DRIVE" width:142 height:30 align:#right offset:[-5,0]
+		button btn_toUNC "TO UNC" width:113 height:24 across:2 align:#left offset:[4,0]
+		button btn_toDrive "TO DRIVE" width:113 height:24 align:#right offset:[-4,0]
 		
-		button btn_strip "STRIP ALL PATHS" width:290 height:25 align:#center offset:[0,10]
-		button btn_export "EXPORT ASSET REPORT" width:290 height:25 align:#center
+		button btn_strip "STRIP ALL PATHS" width:232 height:20 align:#center offset:[0,8]
+		button btn_export "EXPORT ASSET REPORT" width:232 height:20 align:#center
 		
 		on btn_cleanup pressed do EasyAssetManagerUI.cleanupUnusedAssets()
 		on btn_consolidate pressed do if queryBox "Consolidate assets with same filenames into single references?" do EasyAssetManagerUI.consolidateDuplicates()
@@ -736,5 +740,5 @@ macroScript EasyAssetManager category:"VoidScripts" toolTip:"Easy Asset Manager"
 		on btn_export pressed do EasyAssetManagerUI.exportAssetReport()
 	)
 
-	createDialog EasyAssetManagerUI width:340 height:690 style:#(#style_titlebar, #style_border, #style_sysmenu, #style_resizing) minSize:[300, 500]
+	createDialog EasyAssetManagerUI width:272 height:730 style:#(#style_titlebar, #style_border, #style_sysmenu, #style_resizing) minSize:[240, 400]
 )
