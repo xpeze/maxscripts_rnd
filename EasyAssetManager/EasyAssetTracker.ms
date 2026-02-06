@@ -56,7 +56,9 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 	local lv_assets, pb_health_dn, lbl_stat_total_dn
 	local et_path, rdo_rel, ck_org, ck_rel_scene, lb_paths, cb_show_all, btn_show_all, et_search, cms_assets
 	local ck_tex, ck_prx, ck_ies, ck_msc, ck_rec, ck_fuz, ck_scn
-	local ck_fast, lbl_asset_info, btn_info, spn_depth
+	local ck_fast, lbl_asset_info, btn_info
+	local ck_save_scene, cb_save_mode, et_zip_name
+	local pb_relink
 	local btn_browse, btn_open, btn_refresh, btn_run, btn_zip
 	local btn_add, btn_rem, btn_clr, btn_relink_run
 	local btn_cleanup, btn_cons, btn_unc, btn_drv, btn_strip, btn_export
@@ -88,8 +90,50 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 
 	struct RelinkState
 	(
-		missingFiles, searchPaths, scenePath, recursive, fuzzy, fastMode, maxDepth,
+		missingFiles, searchPaths, scenePath, recursive, fuzzy, fastMode,
 		current = 0, relinkCount = 0, lastPercent = -1
+	)
+
+	local fndClasses = #(
+		#(bitmaptex,#filename),
+		#(camera_map_per_pixel,#zbuffer),
+		#(VRayHDRI,#HDRIMapName),
+		#(VRayProxy,#filename),
+		#(VRayBmpFilter,#bitmap),
+		#(vray_lens_effects,#glareBitmap,#glareObstacleImage),
+		#(CoronaProxy,#filename),
+		#(CProxy,#filename),
+		#(coronaBitmap,#filename),
+		#(Alpha_image,#filename),
+		#(Greyscale_image,#filename),
+		#(IES_Texture,#file),
+		#(OctaneProxy,#file),
+		#(RGB_image,#filename),
+		#(AlembicObject,#source),
+		#(point_Cache,#filename),
+		#(FStormBitmap,#fileName),
+		#(FStormProxy,#File),
+		#(proxy,#file),
+		#(fR_Proxy,#proxyFile),
+		#(fR_Scatter,#proxyFile),
+		#(BitmapHDR,#fileName,#fromLUT),
+		#(Plant,#lbwfile),
+		#(Forest_Pro,#mapname),
+		#(Displace,#bitmap),
+		#(CoronaCam,#lutFilename),
+		#(BipSlave_Control,#filename),
+		#(Redshift_Bitmap,#tex0),
+		#(Redshift_Camera_Map,#tex0),
+		#(Redshift_Environment,#tex0,#tex1,#tex2,#tex3,#tex4),
+		#(Redshift_Normal_Map,#tex0),
+		#(RS_Bitmap,#tex0),
+		#(RS_Camera_Map,#tex0),
+		#(RS_Environment,#tex0,#tex1,#tex2,#tex3,#tex4),
+		#(RS_Normal_Map,#tex0),
+		#(RS_Sprite,#tex0),
+		#(proxyGeometry,#file),
+		#(VolumeGeometry,#file),
+		#(VRayVolumeGrid,#rendinput)
 	)
 
 	fn getLevenshteinDistance s t = (
@@ -160,7 +204,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 	
 	fn getCategoryFolder filename = (
 		local type = getExtType filename
-		case type of ( #texture: "Textures"; #ies: "IES"; #proxy: "Proxies"; #material: "Materials"; default: "Misc" )
+		case type of ( #texture: "textures"; #ies: "ies"; #proxy: "proxies"; #material: "misc"; default: "misc" )
 	)
 	
 	fn getTextureInfo filename = (
@@ -184,6 +228,70 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		info
 	)
 	
+	fn getMaxYear = (
+		local y = (dotNetClass "System.DateTime").Now.Year
+		try(
+			local v = maxVersion()
+			if v != undefined and v.count >= 1 do y = (v[1]/1000) as integer + 1998
+		)catch()
+		y
+	)
+
+	fn getprop inst cls = (
+		local prop
+		try (prop = (getproperty inst cls)) catch (prop = undefined)
+		prop
+	)
+
+	fn resolveAssetPath f = (
+		if f == undefined or f == "" do return ""
+		if doesFileExist f do return f
+		local resolved = ""
+		try(resolved = mapPaths.getFullFilePath (filenameFromPath f))catch()
+		if resolved != undefined and resolved != "" and doesFileExist resolved then resolved else ""
+	)
+
+	fn collectExtraAssets = (
+		local extra = #()
+		-- scan common classes
+		for fndClass in fndClasses do (
+			local insts = #()
+			try (insts = getClassInstances fndClass[1]) catch (insts = #())
+			for inst in insts do (
+				for i = 2 to fndClass.count do (
+					local filename = getprop inst fndClass[i]
+					if filename != undefined do (
+						if (classof filename) == BitMap do filename = (getproperty filename #filename)
+						if filename != "" do append extra filename
+					)
+				)
+			)
+		)
+		-- xref files
+		try(
+			for i = 1 to xrefs.getXRefFileCount() do (
+				local xf = xrefs.getXRefFile i
+				if xf != undefined and xf.filename != undefined and xf.filename != "" do append extra xf.filename
+				local md = undefined
+				try(md = getMAXFileAssetMetadata xf.filename)catch()
+				if md != undefined do (
+					for a in md do (
+						local fpath = ""
+						if isProperty a #filename then fpath = a.filename else if isProperty a #fileName then fpath = a.fileName
+						if fpath != "" do append extra fpath
+					)
+				)
+			)
+		)catch()
+		try(
+			for i = 1 to objXRefMgr.recordCount do (
+				local xr = objXRefMgr.GetRecord i
+				if xr != undefined and xr.srcFileName != undefined and xr.srcFileName != "" do append extra xr.srcFileName
+			)
+		)catch()
+		extra
+	)
+
 	fn buildAssetCache = (
 		currentStats = AssetStats()
 		assetCache = #()
@@ -197,7 +305,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		for f in fileList do (
 			if f == undefined or f == "" or (matchPattern (filenameFromPath f) pattern:"*.max") do continue
 			currentStats.total += 1
-			local exists = doesFileExist f
+			local exists = (resolveAssetPath f) != ""
 			local type = getExtType f
 			local fName = filenameFromPath f
 			local status = if exists then "OK" else "MISSING"
@@ -251,15 +359,64 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		)
 	)
 	
-	fn processAssets basePath useRelative doOrganize doRelink doCollect doArchive doMove:false = (
+	fn getArchiveBaseName = (
+		local name = ""
+		try(name = et_zip_name.Text)catch()
+		name = trimRight (trimLeft name)
+		if name == "" do name = getFilenameFile maxFileName
+		if name == "" do name = "Archive"
+		if (toLower (getFilenameType name)) == ".zip" do name = getFilenameFile name
+		name
+	)
+
+	fn getSceneCopyPath rootTarget yearStr = (
+		local baseName = if maxFileName != "" then (getFilenameFile maxFileName) else "Scene"
+		local ext = getFilenameType maxFileName
+		if ext == "" do ext = ".max"
+		pathConfig.appendPath rootTarget (baseName + ext)
+	)
+
+	fn saveSceneCopy rootTarget yearStr = (
+		local targetScene = getSceneCopyPath rootTarget yearStr
+		if targetScene == "" do return ""
+		local verToken = undefined
+		if yearStr != undefined and yearStr != "" do (try(verToken = execute ("#max" + (yearStr as string)))catch())
+		if verToken != undefined then (
+			try(saveMaxFile targetScene saveAsVersion:verToken useNewFile:true quiet:true)catch( try(saveMaxFile targetScene useNewFile:true quiet:true)catch() )
+		) else (
+			try(saveMaxFile targetScene useNewFile:true quiet:true)catch()
+		)
+		if not (doesFileExist targetScene) and maxFileName != "" do try(copyFile maxFileName targetScene)catch()
+		targetScene
+	)
+
+	fn processAssets basePath useRelative doOrganize doRelink doCollect doArchive doSaveScene saveMode doMove:false = (
 		if useRelative and maxFilePath == "" do (messageBox "Save scene first!"; return false)
 		if not useRelative and not (doesDirectoryExist basePath) do (messageBox "Invalid path"; return false)
 		abortProcess = false; pb_health_dn.Value = 0
 		
-		local rootTarget = if useRelative then (pathConfig.appendPath maxFilePath "Assets") else basePath
-		if doArchive do rootTarget = (sysInfo.tempDir + "EasyAssetTracker_Temp_" + (random 10000 99999) as string) 
-		makeDir rootTarget all:true; ATSOps.Silent = true; ATSOps.Refresh()
+		local rootBase = if useRelative then maxFilePath else basePath
+		local rootArchive = if doArchive then (sysInfo.tempDir + "EasyAssetTracker_Temp_" + (random 10000 99999) as string) else rootBase
+		local assetsRoot = pathConfig.appendPath rootArchive "assets"
+		makeDir assetsRoot all:true; ATSOps.Silent = true; ATSOps.Refresh()
+
+		if doSaveScene then (
+			saveSceneCopy rootArchive saveMode
+		)
 		local fileList = #(); ATSOps.GetFiles &fileList
+		-- merge extra assets from plugin classes/xrefs
+		local extraList = collectExtraAssets()
+		if extraList.count > 0 do join fileList extraList
+		-- unique paths
+		local keys = #()
+		local uniq = #()
+		for f in fileList do (
+			if f != undefined and f != "" do (
+				local key = toLower f
+				if (findItem keys key) == 0 do (append keys key; append uniq f)
+			)
+		)
+		fileList = uniq
 		
 		local totalFiles = fileList.count
 		local currentFile = 0
@@ -273,24 +430,26 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 			if abortProcess do exit
 			if (mod currentFile 20) == 0 do windows.processPostedMessages()
 			local fileName = filenameFromPath f; if fileName == undefined or fileName == "" or (matchPattern fileName pattern:"*.max") do continue
-			local targetDir = rootTarget; if doOrganize do targetDir = pathConfig.appendPath targetDir (getCategoryFolder fileName)
+			local src = resolveAssetPath f
+			local targetDir = assetsRoot; if doOrganize do targetDir = pathConfig.appendPath targetDir (getCategoryFolder fileName)
 			makeDir targetDir all:true; local newFullPath = pathConfig.appendPath targetDir fileName
 			
-			if doCollect and (doesFileExist f) then (
+			if doCollect and (src != "") then (
 				local proceed = true
 				if doesFileExist newFullPath do (
-					if (getFileSize f) == (getFileSize newFullPath) do proceed = false
+					if (getFileSize src) == (getFileSize newFullPath) do proceed = false
 				)
-				if proceed do try( copyFile f newFullPath ) catch()
+				if proceed do try( copyFile src newFullPath ) catch()
 			)
 			if doRelink and not doArchive do (ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newFullPath)
 		)
 		ATSOps.Silent = false
 		if not abortProcess and doArchive do (
-			local zipPath = if useRelative then (pathConfig.appendPath maxFilePath "Archive.zip") else (pathConfig.appendPath basePath "Archive.zip")
+			local zipName = getArchiveBaseName() + ".zip"
+			local zipPath = pathConfig.appendPath rootBase zipName
 			if doesFileExist zipPath do deleteFile zipPath
-			try ( (dotNetClass "System.IO.Compression.ZipFile").CreateFromDirectory rootTarget zipPath; messageBox ("Archive created:\n" + zipPath) ) 
-			catch ( messageBox ("Error creating Zip:\n" + getCurrentException()) ); try ( (dotNetClass "System.IO.Directory").Delete rootTarget true ) catch()
+			try ( (dotNetClass "System.IO.Compression.ZipFile").CreateFromDirectory rootArchive zipPath; messageBox ("Archive created:\n" + zipPath) ) 
+			catch ( messageBox ("Error creating Zip:\n" + getCurrentException()) ); try ( (dotNetClass "System.IO.Directory").Delete rootArchive true ) catch()
 		)
 		refreshAssetStats force:true
 		if not abortProcess do pushPrompt "Process Complete"
@@ -315,7 +474,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		""
 	)
 
-	fn findMatchForFile fName searchPaths scenePath recursive fuzzy fastMode maxDepth = (
+	fn findMatchForFile fName searchPaths scenePath recursive fuzzy fastMode = (
 		local foundPath = ""
 		for p in searchPaths do (
 			local isRecursive = recursive or (scenePath != "" and p == scenePath)
@@ -323,7 +482,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 				local directPath = pathConfig.appendPath p fName
 				if doesFileExist directPath do (foundPath = directPath; exit)
 			) else if fastMode then (
-				local limited = findFileLimitedDepth p fName maxDepth
+				local limited = findFileLimitedDepth p fName 3
 				if limited != "" do (foundPath = limited; exit)
 			) else (
 					local tempFile = sysInfo.tempDir + "EAT_Search_" + (random 1000 9999) as string + ".txt"
@@ -357,7 +516,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		foundPath
 	)
 
-	fn startRelink recursive fuzzy searchScene fastMode maxDepth = (
+	fn startRelink recursive fuzzy searchScene fastMode = (
 		if relinkTimer != undefined and relinkTimer.Enabled do return false
 		if lb_paths.Items.Count == 0 and not searchScene do (messageBox "Please add search paths first."; return false)
 		local missingFiles = #()
@@ -372,9 +531,10 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 			appendIfUnique searchPaths maxFilePath
 		)
 
-		relinkState = RelinkState missingFiles:missingFiles searchPaths:searchPaths scenePath:scenePath recursive:recursive fuzzy:fuzzy fastMode:fastMode maxDepth:maxDepth
+		relinkState = RelinkState missingFiles:missingFiles searchPaths:searchPaths scenePath:scenePath recursive:recursive fuzzy:fuzzy fastMode:fastMode
 		ATSOps.Silent = true
 		pb_health_dn.Value = 0
+		if pb_relink != undefined do pb_relink.Value = 0
 		if btn_relink_run != undefined do btn_relink_run.Enabled = false
 		relinkTimer.Start()
 	)
@@ -388,7 +548,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 			relinkState.current += 1
 			local f = relinkState.missingFiles[relinkState.current]
 			local fName = filenameFromPath f
-			local newPath = findMatchForFile fName relinkState.searchPaths relinkState.scenePath relinkState.recursive relinkState.fuzzy relinkState.fastMode relinkState.maxDepth
+			local newPath = findMatchForFile fName relinkState.searchPaths relinkState.scenePath relinkState.recursive relinkState.fuzzy relinkState.fastMode
 			if newPath != "" do (
 				ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newPath
 				relinkState.relinkCount += 1
@@ -396,14 +556,18 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		)
 
 		local percent = if total > 0 then ((relinkState.current as float / total as float) * 100) else 0
-		if percent >= (relinkState.lastPercent + 1) do (pb_health_dn.Value = percent; relinkState.lastPercent = percent)
+		if percent >= (relinkState.lastPercent + 1) do (
+			pb_health_dn.Value = percent
+			if pb_relink != undefined do pb_relink.Value = percent
+			relinkState.lastPercent = percent
+		)
 
 		if relinkState.current >= total do (
 			relinkTimer.Stop()
 			ATSOps.Silent = false
 			if btn_relink_run != undefined do btn_relink_run.Enabled = true
 			refreshAssetStats force:true
-			messageBox ("Relinking Complete.\nAssets Relinked: " + relinkState.relinkCount as string)
+			if pb_relink != undefined do pb_relink.Value = 100
 			relinkState = undefined
 		)
 	)
@@ -504,10 +668,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 			if p != "" and (findItem targetFiles p) > 0 do appendIfUnique selectedNodes o
 		)
 		
-		if selectedNodes.count > 0 then (
-			select selectedNodes
-			messageBox ("Selected " + selectedNodes.count as string + " objects.")
-		) else messageBox "No objects found using these assets in the scene."
+		if selectedNodes.count > 0 do select selectedNodes
 	)
 	
 	fn openAssetPreview = (
@@ -655,7 +816,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 	
 	fn createUI = (
 		form = dotNetObject "System.Windows.Forms.Form"
-		form.Text = "Easy Asset Tracker v3.1 (Responsive)"
+		form.Text = "Easy Asset Tracker"
 		form.Size = dotNetObject "System.Drawing.Size" 360 800
 		form.MinimumSize = dotNetObject "System.Drawing.Size" 300 600
 		form.BackColor = clr_bg
@@ -716,8 +877,20 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 
 		ck_org = dotNetObject "System.Windows.Forms.CheckBox"; ck_org.Text = "Organize by Type"; ck_org.ForeColor = clr_text; ck_org.Checked = true; ck_org.AutoSize = true
 		ck_rel_scene = dotNetObject "System.Windows.Forms.CheckBox"; ck_rel_scene.Text = "Relink Scene"; ck_rel_scene.ForeColor = clr_text; ck_rel_scene.Checked = true; ck_rel_scene.AutoSize = true
+		ck_save_scene = dotNetObject "System.Windows.Forms.CheckBox"; ck_save_scene.Text = "Include Scene File"; ck_save_scene.ForeColor = clr_text; ck_save_scene.Checked = true; ck_save_scene.AutoSize = true
+		local lbl_save_mode = dotNetObject "System.Windows.Forms.Label"; lbl_save_mode.Text = "Save As Version"; lbl_save_mode.ForeColor = clr_text; lbl_save_mode.AutoSize = true
+		cb_save_mode = dotNetObject "System.Windows.Forms.ComboBox"; cb_save_mode.DropDownStyle = (dotNetClass "System.Windows.Forms.ComboBoxStyle").DropDownList; cb_save_mode.Width = 110
+		local yearNow = getMaxYear()
+		local minYear = amax #(yearNow - 3, 2010)
+		for y = yearNow to minYear by -1 do cb_save_mode.Items.Add (y as string)
+		cb_save_mode.SelectedIndex = 0
+		local lbl_arch = dotNetObject "System.Windows.Forms.Label"; lbl_arch.Text = "Archive Name"; lbl_arch.ForeColor = clr_text; lbl_arch.AutoSize = true
+		et_zip_name = dotNetObject "System.Windows.Forms.TextBox"; et_zip_name.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; et_zip_name.BackColor = clr_bg_sec; et_zip_name.ForeColor = clr_text
+		try(et_zip_name.Text = (if maxFileName != "" then (getFilenameFile maxFileName) else "Archive"))catch()
 		
 		tlp_path.Controls.Add rdo_rel; tlp_path.Controls.Add rdo_cus; tlp_path.Controls.Add et_path; tlp_path.Controls.Add tlp_brow; tlp_path.Controls.Add ck_org; tlp_path.Controls.Add ck_rel_scene
+		tlp_path.Controls.Add ck_save_scene; tlp_path.Controls.Add lbl_save_mode; tlp_path.Controls.Add cb_save_mode
+		tlp_path.Controls.Add lbl_arch; tlp_path.Controls.Add et_zip_name
 		gp_path.Controls.Add tlp_path
 		tlp_dash.Controls.Add gp_path 0 1
 
@@ -791,9 +964,10 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		-- BOTTOM: RELINK
 		local gp_rel = dotNetObject "System.Windows.Forms.GroupBox"; gp_rel.Text = "SMART RELINK"; gp_rel.ForeColor = clr_text; gp_rel.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
 		local tlp_rel = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_rel.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
-		tlp_rel.RowCount = 3; tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 100)
+		tlp_rel.RowCount = 4; tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 100)
 		tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
 		tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_rel.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Absolute 16)
 		
 		lb_paths = dotNetObject "System.Windows.Forms.ListBox"; lb_paths.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; lb_paths.BackColor = clr_bg_sec; lb_paths.ForeColor = clr_text; lb_paths.BorderStyle = (dotNetClass "System.Windows.Forms.BorderStyle").FixedSingle; lb_paths.AllowDrop = true
 		
@@ -814,8 +988,6 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		ck_fuz = dotNetObject "System.Windows.Forms.CheckBox"; ck_fuz.Text = "Fuzzy"; ck_fuz.ForeColor = clr_text; ck_fuz.AutoSize = true; flp_rel_opt.Controls.Add ck_fuz
 		ck_scn = dotNetObject "System.Windows.Forms.CheckBox"; ck_scn.Text = "Scene Dir"; ck_scn.ForeColor = clr_text; ck_scn.AutoSize = true; ck_scn.Checked = true; flp_rel_opt.Controls.Add ck_scn
 		ck_fast = dotNetObject "System.Windows.Forms.CheckBox"; ck_fast.Text = "Fast"; ck_fast.ForeColor = clr_text; ck_fast.AutoSize = true; ck_fast.Checked = true; flp_rel_opt.Controls.Add ck_fast
-		local lbl_depth = dotNetObject "System.Windows.Forms.Label"; lbl_depth.Text = "Depth"; lbl_depth.ForeColor = clr_text; lbl_depth.AutoSize = true; flp_rel_opt.Controls.Add lbl_depth
-		spn_depth = dotNetObject "System.Windows.Forms.NumericUpDown"; spn_depth.Minimum = 1; spn_depth.Maximum = 10; spn_depth.Value = 3; spn_depth.Width = 45; flp_rel_opt.Controls.Add spn_depth
 		
 		-- Container for Relink Buttons + Checkboxes
 		local tlp_rel_mid = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_rel_mid.AutoSize = true; tlp_rel_mid.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_rel_mid.ColumnCount = 1 
@@ -823,7 +995,8 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		
 		btn_relink_run = dotNetObject "System.Windows.Forms.Button"; styleButton btn_relink_run w:200 h:35; btn_relink_run.Text = "START RELINK"; btn_relink_run.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
 		
-		tlp_rel.Controls.Add lb_paths 0 0; tlp_rel.Controls.Add tlp_rel_mid 0 1; tlp_rel.Controls.Add btn_relink_run 0 2
+		pb_relink = dotNetObject "System.Windows.Forms.ProgressBar"; pb_relink.Height = 10; pb_relink.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill
+		tlp_rel.Controls.Add lb_paths 0 0; tlp_rel.Controls.Add tlp_rel_mid 0 1; tlp_rel.Controls.Add btn_relink_run 0 2; tlp_rel.Controls.Add pb_relink 0 3
 		gp_rel.Controls.Add tlp_rel
 		split_assets.Panel2.Controls.Add gp_rel
 		
@@ -867,8 +1040,8 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		dotNet.addEventHandler btn_refresh "Click" (fn onRefresh s e = refreshAssetStats force:true)
 		dotNet.addEventHandler btn_browse "Click" (fn onBrowse s e = (local p = getSavePath(); if p != undefined do (et_path.Text = p)))
 		dotNet.addEventHandler btn_open "Click" (fn onOpen s e = (local p = if rdo_rel.Checked then (pathConfig.appendPath maxFilePath "Assets") else et_path.Text; if doesDirectoryExist p then shellLaunch p "" else messageBox "Path does not exist"))
-		dotNet.addEventHandler btn_run "Click" (fn onRun s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked ck_rel_scene.Checked true false))
-		dotNet.addEventHandler btn_zip "Click" (fn onZip s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked false true true))
+		dotNet.addEventHandler btn_run "Click" (fn onRun s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked ck_rel_scene.Checked true false ck_save_scene.Checked cb_save_mode.Text))
+		dotNet.addEventHandler btn_zip "Click" (fn onZip s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked false true true ck_save_scene.Checked cb_save_mode.Text))
 		dotNet.addEventHandler ck_tex "CheckedChanged" (fn onC1 s e = applyFilterAndUpdateList())
 		dotNet.addEventHandler ck_prx "CheckedChanged" (fn onC2 s e = applyFilterAndUpdateList())
 		dotNet.addEventHandler ck_ies "CheckedChanged" (fn onC3 s e = applyFilterAndUpdateList())
@@ -897,7 +1070,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		dotNet.addEventHandler btn_add "Click" (fn onAdd s e = (local p = getSavePath(); if p != undefined do lb_paths.Items.Add p; saveSettings()))
 		dotNet.addEventHandler btn_rem "Click" (fn onRem s e = (if lb_paths.SelectedIndex != -1 do lb_paths.Items.RemoveAt lb_paths.SelectedIndex; saveSettings()))
 		dotNet.addEventHandler btn_clr "Click" (fn onClr s e = (lb_paths.Items.Clear(); saveSettings()))
-		dotNet.addEventHandler btn_relink_run "Click" (fn onRelinkRun s e = startRelink ck_rec.Checked ck_fuz.Checked ck_scn.Checked ck_fast.Checked (spn_depth.Value as integer))
+		dotNet.addEventHandler btn_relink_run "Click" (fn onRelinkRun s e = startRelink ck_rec.Checked ck_fuz.Checked ck_scn.Checked ck_fast.Checked)
 		dotNet.addEventHandler lb_paths "DragEnter" (fn onDE s e = (if e.Data.GetDataPresent (dotNetClass "DataFormats").FileDrop then e.Effect = (dotNetClass "DragDropEffects").Copy))
 		dotNet.addEventHandler lb_paths "DragDrop" (fn onDD s e = (local files = e.Data.GetData (dotNetClass "DataFormats").FileDrop; for f in files do if doesDirectoryExist f do lb_paths.Items.Add f; saveSettings()))
 		
