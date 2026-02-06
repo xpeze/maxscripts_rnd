@@ -59,10 +59,11 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 	local ck_fast, lbl_asset_info, btn_info
 	local ck_save_scene, cb_save_mode, et_zip_name
 	local pb_relink
-	local btn_browse, btn_open, btn_refresh, btn_run, btn_zip
+	local btn_browse, btn_open, btn_refresh, btn_run, btn_zip, btn_sel_only
 	local btn_add, btn_rem, btn_clr, btn_relink_run
 	local btn_cleanup, btn_cons, btn_unc, btn_drv, btn_strip, btn_export
 	local show_all_assets = false
+	local collect_selected_only = false
 	-- =========================================================================
 	-- LOGIC FUNCTIONS
 	-- =========================================================================
@@ -291,6 +292,42 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		)catch()
 		extra
 	)
+	
+	fn getSelectionNodes = (
+		local nodes = #()
+		for o in selection do append nodes o
+		nodes
+	)
+	
+	fn isInstanceUsedBySelection inst selNodes = (
+		if selNodes == undefined or selNodes.count == 0 do return false
+		if isValidNode inst do if (findItem selNodes inst) > 0 do return true
+		local deps = #()
+		try(deps = refs.dependentNodes inst)catch()
+		for d in deps where isValidNode d do if (findItem selNodes d) > 0 do return true
+		false
+	)
+	
+	fn collectExtraAssetsForSelection selNodes = (
+		local extra = #()
+		if selNodes == undefined or selNodes.count == 0 do return extra
+		for fndClass in fndClasses do (
+			local insts = #()
+			try (insts = getClassInstances fndClass[1]) catch (insts = #())
+			for inst in insts do (
+				if isInstanceUsedBySelection inst selNodes do (
+					for i = 2 to fndClass.count do (
+						local filename = getprop inst fndClass[i]
+						if filename != undefined do (
+							if (classof filename) == BitMap do filename = (getproperty filename #filename)
+							if filename != "" do append extra filename
+						)
+					)
+				)
+			)
+		)
+		extra
+	)
 
 	fn buildAssetCache = (
 		currentStats = AssetStats()
@@ -390,7 +427,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		targetScene
 	)
 
-	fn processAssets basePath useRelative doOrganize doRelink doCollect doArchive doSaveScene saveMode doMove:false = (
+	fn processAssets basePath useRelative doOrganize doRelink doCollect doArchive doSaveScene saveMode doMove:false selectedOnly:false = (
 		if useRelative and maxFilePath == "" do (messageBox "Save scene first!"; return false)
 		if not useRelative and not (doesDirectoryExist basePath) do (messageBox "Invalid path"; return false)
 		abortProcess = false; pb_health_dn.Value = 0
@@ -398,15 +435,34 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		local rootBase = if useRelative then maxFilePath else basePath
 		local rootArchive = if doArchive then (sysInfo.tempDir + "EasyAssetTracker_Temp_" + (random 10000 99999) as string) else rootBase
 		local assetsRoot = pathConfig.appendPath rootArchive "assets"
-		makeDir assetsRoot all:true; ATSOps.Silent = true; ATSOps.Refresh()
+		local prevSilent = ATSOps.Silent
+		ATSOps.Silent = true; ATSOps.Refresh()
 
+		local fileList = #()
+		if selectedOnly then (
+			local selNodes = getSelectionNodes()
+			if selNodes.count == 0 do (
+				ATSOps.Silent = prevSilent
+				messageBox "Select objects to collect/zip, or disable Selected Only."
+				return false
+			)
+			fileList = collectExtraAssetsForSelection selNodes
+			if fileList.count == 0 do (
+				ATSOps.Silent = prevSilent
+				messageBox "No assets found for selected objects."
+				return false
+			)
+		) else (
+			ATSOps.GetFiles &fileList
+			-- merge extra assets from plugin classes/xrefs
+			local extraList = collectExtraAssets()
+			if extraList.count > 0 do join fileList extraList
+		)
+		
+		makeDir assetsRoot all:true
 		if doSaveScene then (
 			saveSceneCopy rootArchive saveMode
 		)
-		local fileList = #(); ATSOps.GetFiles &fileList
-		-- merge extra assets from plugin classes/xrefs
-		local extraList = collectExtraAssets()
-		if extraList.count > 0 do join fileList extraList
 		-- unique paths
 		local keys = #()
 		local uniq = #()
@@ -443,7 +499,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 			)
 			if doRelink and not doArchive do (ATSOps.ClearSelection(); ATSOps.SelectFiles #(f); ATSOps.RetargetSelection newFullPath)
 		)
-		ATSOps.Silent = false
+		ATSOps.Silent = prevSilent
 		if not abortProcess and doArchive do (
 			local zipName = getArchiveBaseName() + ".zip"
 			local zipPath = pathConfig.appendPath rootBase zipName
@@ -802,6 +858,12 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		local val = amin #(max1, amax #(min1, 260))
 		split_assets.SplitterDistance = val
 	)
+	
+	fn updateSelectedOnlyButton = (
+		if btn_sel_only == undefined do return false
+		btn_sel_only.Text = if collect_selected_only then "SELECTED ONLY: ON" else "SELECTED ONLY: OFF"
+		btn_sel_only.BackColor = if collect_selected_only then clr_success else clr_danger
+	)
 
 	fn makeStatusIcon clr = (
 		local bmp = dotNetObject "System.Drawing.Bitmap" 16 16
@@ -898,13 +960,19 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		btn_refresh = dotNetObject "System.Windows.Forms.Button"; styleButton btn_refresh; btn_refresh.Height = 30; btn_refresh.Text = "REFRESH ASSET CACHE"; btn_refresh.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
 		
 		-- Submit Buttons (50% Split)
-		local tlp_submit = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_submit.Height = 40; tlp_submit.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
-		tlp_submit.ColumnCount = 2; tlp_submit.RowCount = 1
+		local tlp_submit = dotNetObject "System.Windows.Forms.TableLayoutPanel"; tlp_submit.AutoSize = true; tlp_submit.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Top
+		tlp_submit.ColumnCount = 2; tlp_submit.RowCount = 2
 		tlp_submit.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
 		tlp_submit.ColumnStyles.Add (dotNetObject "System.Windows.Forms.ColumnStyle" (dotNetClass "System.Windows.Forms.SizeType").Percent 50)
+		tlp_submit.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").AutoSize)
+		tlp_submit.RowStyles.Add (dotNetObject "System.Windows.Forms.RowStyle" (dotNetClass "System.Windows.Forms.SizeType").Absolute 40)
 		
-		btn_run = dotNetObject "System.Windows.Forms.Button"; styleButton btn_run; btn_run.Text = "COLLECT"; btn_run.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_submit.Controls.Add btn_run 0 0
-		btn_zip = dotNetObject "System.Windows.Forms.Button"; styleButton btn_zip; btn_zip.Text = "ZIP"; btn_zip.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_submit.Controls.Add btn_zip 1 0
+		btn_sel_only = dotNetObject "System.Windows.Forms.Button"; styleButton btn_sel_only w:200 h:26; btn_sel_only.Text = "SELECTED ONLY: OFF"; btn_sel_only.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; btn_sel_only.BackColor = clr_danger
+		tlp_submit.Controls.Add btn_sel_only 0 0
+		tlp_submit.SetColumnSpan btn_sel_only 2
+		
+		btn_run = dotNetObject "System.Windows.Forms.Button"; styleButton btn_run; btn_run.Text = "COLLECT"; btn_run.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_submit.Controls.Add btn_run 0 1
+		btn_zip = dotNetObject "System.Windows.Forms.Button"; styleButton btn_zip; btn_zip.Text = "ZIP"; btn_zip.Dock = (dotNetClass "System.Windows.Forms.DockStyle").Fill; tlp_submit.Controls.Add btn_zip 1 1
 		
 		tlp_dash.Controls.Add btn_refresh 0 2
 		tlp_dash.Controls.Add tlp_submit 0 3
@@ -1040,8 +1108,9 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		dotNet.addEventHandler btn_refresh "Click" (fn onRefresh s e = refreshAssetStats force:true)
 		dotNet.addEventHandler btn_browse "Click" (fn onBrowse s e = (local p = getSavePath(); if p != undefined do (et_path.Text = p)))
 		dotNet.addEventHandler btn_open "Click" (fn onOpen s e = (local p = if rdo_rel.Checked then (pathConfig.appendPath maxFilePath "Assets") else et_path.Text; if doesDirectoryExist p then shellLaunch p "" else messageBox "Path does not exist"))
-		dotNet.addEventHandler btn_run "Click" (fn onRun s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked ck_rel_scene.Checked true false ck_save_scene.Checked cb_save_mode.Text))
-		dotNet.addEventHandler btn_zip "Click" (fn onZip s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked false true true ck_save_scene.Checked cb_save_mode.Text))
+		dotNet.addEventHandler btn_sel_only "Click" (fn onSelOnly s e = (collect_selected_only = not collect_selected_only; updateSelectedOnlyButton()))
+		dotNet.addEventHandler btn_run "Click" (fn onRun s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked ck_rel_scene.Checked true false ck_save_scene.Checked cb_save_mode.Text selectedOnly:collect_selected_only))
+		dotNet.addEventHandler btn_zip "Click" (fn onZip s e = (processAssets et_path.Text rdo_rel.Checked ck_org.Checked false true true ck_save_scene.Checked cb_save_mode.Text selectedOnly:collect_selected_only))
 		dotNet.addEventHandler ck_tex "CheckedChanged" (fn onC1 s e = applyFilterAndUpdateList())
 		dotNet.addEventHandler ck_prx "CheckedChanged" (fn onC2 s e = applyFilterAndUpdateList())
 		dotNet.addEventHandler ck_ies "CheckedChanged" (fn onC3 s e = applyFilterAndUpdateList())
@@ -1076,6 +1145,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		
 		EasyAssetTrackerWin = form
 		loadSettings()
+		updateSelectedOnlyButton()
 		updateAssetColumns()
 		updateSplitDistance()
 		refreshAssetStats()
