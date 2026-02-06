@@ -48,6 +48,23 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 	
 	-- Global Form Reference
 	global EasyAssetTrackerWin
+	
+	global fn EAT_PreSceneCleanup = (
+		try(
+			if ::EasyAssetTrackerWin != undefined do (
+				::EasyAssetTrackerWin.Close()
+				::EasyAssetTrackerWin.Dispose()
+				::EasyAssetTrackerWin = undefined
+			)
+		)catch()
+	)
+	
+	global fn installEATCallbacks = (
+		try(callbacks.removeScripts id:#EAT_PreSceneOpen)catch()
+		try(callbacks.removeScripts id:#EAT_PreSceneNew)catch()
+		callbacks.addScript #preFileOpen "EAT_PreSceneCleanup()" id:#EAT_PreSceneOpen
+		callbacks.addScript #preFileNew "EAT_PreSceneCleanup()" id:#EAT_PreSceneNew
+	)
 	try(EasyAssetTrackerWin.Close())catch()
 
 	-- Sub-components
@@ -1105,6 +1122,18 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		-- EVENTS (Restoring all connections)
 		dotNet.addEventHandler form "Resize" (fn onResize s e = (updateAssetColumns(); updateSplitDistance()))
 		dotNet.addEventHandler form "Shown" (fn onShown s e = updateSplitDistance())
+		dotNet.addEventHandler form "FormClosed" (fn onClosed s e = (
+			try(searchTimer.Stop())catch()
+			try(relinkTimer.Stop())catch()
+			try(searchTimer.Dispose())catch()
+			try(relinkTimer.Dispose())catch()
+			try(dotNet.removeAllEventHandlers searchTimer)catch()
+			try(dotNet.removeAllEventHandlers relinkTimer)catch()
+			try(dotNet.removeAllEventHandlers form)catch()
+			try(if imgList != undefined do imgList.Dispose())catch()
+			try(ATSOps.Silent = false)catch()
+			EasyAssetTrackerWin = undefined
+		))
 		dotNet.addEventHandler btn_refresh "Click" (fn onRefresh s e = refreshAssetStats force:true)
 		dotNet.addEventHandler btn_browse "Click" (fn onBrowse s e = (local p = getSavePath(); if p != undefined do (et_path.Text = p)))
 		dotNet.addEventHandler btn_open "Click" (fn onOpen s e = (local p = if rdo_rel.Checked then (pathConfig.appendPath maxFilePath "Assets") else et_path.Text; if doesDirectoryExist p then shellLaunch p "" else messageBox "Path does not exist"))
@@ -1144,6 +1173,7 @@ macroScript EasyAssetTracker category:"VoidScripts" toolTip:"Easy Asset Tracker"
 		dotNet.addEventHandler lb_paths "DragDrop" (fn onDD s e = (local files = e.Data.GetData (dotNetClass "DataFormats").FileDrop; for f in files do if doesDirectoryExist f do lb_paths.Items.Add f; saveSettings()))
 		
 		EasyAssetTrackerWin = form
+		installEATCallbacks()
 		loadSettings()
 		updateSelectedOnlyButton()
 		updateAssetColumns()
